@@ -1,0 +1,51 @@
+{
+  "$schema": "https://registry.tabularis.dev/manifest.schema.json?kind=driver",
+  "id": "amazon-redshift",
+  "name": "Amazon Redshift",
+  "version": "0.1.0-alpha.1",
+  "description": "Development scaffold for the Amazon Redshift database driver. Database connectivity and query execution are planned.",
+  "category": "database",
+  "tags": [
+    "driver",
+    "redshift",
+    "aws",
+    "warehouse",
+    "sql"
+  ],
+  "license": "Apache-2.0",
+  "color": "#8C4FFF",
+  "readme": "README.md",
+  "homepage": "https://github.com/TabularisDB/tabularis-redshift-plugin",
+  "documentation_url": "https://github.com/TabularisDB/tabularis-redshift-plugin#readme",
+  "min_runtime_version": "0.20.0",
+  "support": {
+    "issues_url": "https://github.com/TabularisDB/tabularis-redshift-plugin/issues"
+  },
+  "kind": "driver",
+  "engine": "redshift",
+  "paradigms": [
+    "relational"
+  ],
+  "default_port": 5439,
+  "default_username": "awsuser",
+  "executable": "redshift-plugin",
+  "capabilities": {
+    "schemas": false,
+    "views": false,
+    "routines": false,
+    "file_based": false,
+    "folder_based": false,
+    "connection_string": false,
+    "alter_primary_key": false,
+    "alter_column": false,
+    "create_foreign_keys": false,
+    "manage_tables": false,
+    "table_import": false,
+    "table_export": false,
+    "explain": false,
+    "readonly": true,
+    "sql_dialect": "generic",
+    "identifier_quote": "\""
+  },
+  "data_types": []
+}

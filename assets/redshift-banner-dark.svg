@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="600" height="96" viewBox="0 0 600 96" role="img" aria-labelledby="title">
+  <title id="title">Amazon Redshift driver</title>
+  <!-- Generic data warehouse mark; not an AWS trademark -->
+  <g transform="translate(104 20)" fill="none" stroke="#8C4FFF" stroke-width="4">
+    <ellipse cx="24" cy="10" rx="22" ry="8" fill="#8C4FFF" fill-opacity="0.2"/>
+    <path d="M2 10v36c0 4.4 9.8 8 22 8s22-3.6 22-8V10"/>
+    <path d="M2 22c0 4.4 9.8 8 22 8s22-3.6 22-8"/>
+    <path d="M2 34c0 4.4 9.8 8 22 8s22-3.6 22-8"/>
+  </g>
+  <text x="170" y="60" fill="#F0F6FC" font-family="Arial, Helvetica, sans-serif" font-size="31" font-weight="600">Amazon Redshift driver</text>
+</svg>
