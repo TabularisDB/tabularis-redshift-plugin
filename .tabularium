@@ -1,6 +1,6 @@
 {
   "name": "Amazon Redshift",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Amazon Redshift Direct SQL and AWS Data API connections",
   "kind": "driver",
   "engine": "amazon-redshift",
@@ -157,6 +157,12 @@
     {
       "slot": "connection-modal.extra_fields",
       "module": "ui/dist/index.js",
+      "api_version": "0.4.1",
+      "driver": "amazon-redshift"
+    },
+    {
+      "slot": "sidebar.footer.actions",
+      "module": "ui/dist/cache-action.js",
       "api_version": "0.4.1",
       "driver": "amazon-redshift"
     }

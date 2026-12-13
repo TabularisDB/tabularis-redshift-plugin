@@ -26,6 +26,7 @@ export const formStyles = `
 .rs-advanced { border-top:1px solid var(--border-default); padding-top:12px; }
 .rs-advanced summary { cursor:pointer; color:var(--text-secondary); font-size:12px; font-weight:500; line-height:20px; }
 .rs-advanced-content { display:grid; gap:12px; padding-top:12px; }
+.rs-hint { margin:0; color:var(--text-muted); font-size:12px; line-height:18px; }
 .rs-limits { grid-template-columns:repeat(3,minmax(0,1fr)); }
 .rs-error { color:var(--accent-error); font-size:12px; line-height:18px; }
 @media (max-width:560px) { .rs-row, .rs-limits { grid-template-columns:1fr; } }

@@ -97,7 +97,7 @@ uv sync --locked
 uv run pytest -q
 (cd ui && npm test && npm run typecheck)
 uv run python scripts/build.py
-uv run python scripts/smoke_package.py dist/amazon-redshift-0.1.0-darwin-arm64.zip
+uv run python scripts/smoke_package.py dist/amazon-redshift-0.1.1-darwin-arm64.zip
 ```
 
 ## Desktop corrections and SSM diagnosis

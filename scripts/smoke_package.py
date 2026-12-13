@@ -33,7 +33,9 @@ def smoke(stage, standalone=None, release_tag=None):
             assert release_tag == f'v{manifest["version"]}', 'Manifest version does not match the release tag'
         entry = installed / manifest['executable']
         assert entry.name == 'plugin.py' and entry.is_file()
-        for path in ('ui/dist/index.js', 'LICENSE', '_vendor/redshift_connector/files/redshift-ca-bundle.crt'):
+        modules = [extension['module'] for extension in manifest['ui_extensions']]
+        assert 'ui/dist/cache-action.js' in modules
+        for path in (*modules, 'LICENSE', '_vendor/redshift_connector/files/redshift-ca-bundle.crt'):
             assert (installed / path).is_file()
         assert list((installed / '_vendor/botocore/data/redshift-data').glob('*/service-2.json*'))
         assert list((installed / '_vendor/lxml').glob('etree.*.pyd' if os.name == 'nt' else 'etree.*.so'))
@@ -88,6 +90,9 @@ def check_responses(process, lines):
         (2, 'test_connection', {'params': {'extra': {'mode': 'data_api'}}}),
         (3, 'unsupported', {}),
         (4, 'get_routines', {'params': {'driver': 'amazon-redshift'}, 'schema': 'public'}),
+        (6, 'extension', {'method': 'redshift_clear_schema_cache',
+                          'args': {'connection_id': 'smoke-test'},
+                          'context': {'plugin_id': 'amazon-redshift', 'scope': 'account-setup'}}),
         (5, 'shutdown', {}),
     ]:
         process.stdin.write(json.dumps(dict(jsonrpc='2.0', id=rid, method=method, params=params), ensure_ascii=False) + '\n')
@@ -98,6 +103,8 @@ def check_responses(process, lines):
         assert response['id'] == rid
         if method in ('initialize', 'shutdown'):
             assert response['result'] is None
+        elif rid == 6:
+            assert response['result'] == {'cleared': True}
         elif rid == 4:
             assert response['error']['code'] == -32602
         else:

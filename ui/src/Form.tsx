@@ -147,10 +147,11 @@ export default function Form({context: c}: {context: Context}) {
         {field('session_token', 'AWS session token', '', true)}
       </>}
     </fieldset>}
-    {field('schema_cache_minutes', 'Schema cache retention (minutes)', '', false, 'number', 'Plugin default')}
     <details className="rs-advanced">
-      <summary>Query limits</summary>
+      <summary>Advanced</summary>
       <div className="rs-advanced-content">
+        {field('schema_cache_minutes', 'Schema cache retention (minutes)', '', false, 'number', 'Plugin default')}
+        <p className="rs-hint">Leave empty to inherit the plugin setting. Enter 0 to disable caching for this connection.</p>
         <div className="rs-row rs-limits">
           {field('timeout', 'Query deadline (seconds)', '60', false, 'number')}
           {field('max_rows', 'Maximum retained rows', '10000', false, 'number')}

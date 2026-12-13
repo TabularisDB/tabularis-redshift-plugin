@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
+
+- Add **Clear schema cache** to the sidebar for the active saved Redshift
+  connection. Refresh the explorer after clearing to reload metadata.
+- Prevent discovery already in flight from restoring invalidated catalog snapshots.
+- Move the per-connection cache retention setting under **Advanced**. The plugin
+  default remains 30 minutes.
+- Improve the installation guide, platform paths and connection-form previews.
+
+## 0.1.0
 
 - Add the JSON-RPC scaffold, development plan, CI and release packaging.
 - Develop Direct SQL and AWS Redshift Data API adapters with connection-specific

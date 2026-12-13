@@ -63,26 +63,27 @@ asset displayed as `.tabularium` is for the registry. The ZIP already contains t
 manifest required for a manual installation.
 
 <details>
-<summary>Checksum commands for v0.1.0</summary>
+<summary>Checksum commands</summary>
 
-Run these from your download folder. Use the suffix for your platform and hardware.
+Run these examples from your download folder. Match the version and suffix to
+the archive you downloaded.
 
 On macOS, use `shasum`.
 
 ```sh
-shasum -a 256 -c amazon-redshift-0.1.0-darwin-arm64.zip.sha256
+shasum -a 256 -c amazon-redshift-0.1.1-darwin-arm64.zip.sha256
 ```
 
 On Linux, use `sha256sum`.
 
 ```sh
-sha256sum -c amazon-redshift-0.1.0-linux-x64.zip.sha256
+sha256sum -c amazon-redshift-0.1.1-linux-x64.zip.sha256
 ```
 
 In Windows PowerShell, compare the computed hash with the checksum file.
 
 ```powershell
-$archive = 'amazon-redshift-0.1.0-win-x64.zip'
+$archive = 'amazon-redshift-0.1.1-win-x64.zip'
 $expected = (Get-Content "${archive}.sha256" -Raw).Trim().Split()[0]
 (Get-FileHash $archive -Algorithm SHA256).Hash -eq $expected
 ```
@@ -145,10 +146,16 @@ only.
 ### Catalog cache
 
 Set **Schema cache retention (minutes)** under **Settings → Plugins → Amazon Redshift**.
-The default is **30** and **0** disables caching. A value on the connection
-overrides the plugin default. Clear it to inherit the default. Fresh catalog
+The default is **30** and **0** disables caching. In the connection form, open
+**Advanced** to override the plugin default. Leave the field empty to inherit it. Fresh catalog
 entries can be reused after a restart once Redshift confirms the database and
 user identity. A new SSM local port does not invalidate the cache.
+
+To clear the cache for the active saved Redshift connection, select
+**Clear schema cache** (the trash icon at the bottom of the sidebar). The
+action clears the local catalog cache for that connection without contacting AWS
+or Redshift. After the confirmation, refresh the explorer to fetch the latest
+metadata. Other connections keep their cached catalogs.
 
 ## AWS authentication and permissions
 
@@ -219,7 +226,7 @@ uv sync --locked
 uv run --locked pytest -q
 (cd ui && npm test && npm run typecheck)
 uv run --locked python scripts/build.py
-uv run --locked python scripts/smoke_package.py dist/amazon-redshift-0.1.0-darwin-arm64.zip --manifest dist/default.tabularium
+uv run --locked python scripts/smoke_package.py dist/amazon-redshift-0.1.1-darwin-arm64.zip --manifest dist/default.tabularium
 ```
 
 Match the smoke-test filename to the archive built for your platform. The

@@ -41,6 +41,7 @@ MFA profiles are rejected before they can read protocol stdin.
 | Cache | Per-connection override, disabled cache, expiry and SQL invalidation | Offline tests passed; desktop refresh check pending |
 | Cache | SSM restarts on a new port; same namespace reuses results and changed identity reloads | Offline tests passed; confirm with Redshift Query History |
 | Cache | App restart restores fresh catalog snapshots | Live Direct/SSM reused the same snapshot in two fresh plugin processes using the desktop metadata request. Direct/SSM and Data API passed offline TTL and invalidation tests |
+| Cache | Clear the active saved connection, then refresh | Offline tests cover connection isolation, a fresh read, and invalidation while identity or catalog discovery is in flight |
 | Secrets | Password/token absent from saved ordinary extra and errors | UI callback and error-redaction tests passed; actual keychain audit pending |
 | Validation | Reject missing relevant fields and incompatible auth/target | Backend offline tests passed; host Save validation proposal pending |
 | Discovery | Databases, schemas, tables, views, typed columns | Live Direct passed through MCP and the plugin RPC probe |

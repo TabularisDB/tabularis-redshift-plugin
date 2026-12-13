@@ -28,6 +28,15 @@ does not need bypassing. Native UI access now works. The form and Database field
 QA connection reopened with the password represented as stored in Keychain.
 Full lifecycle acceptance remains pending.
 
+## Local catalog reset
+
+Tabularis 0.36.0 passes the active connection ID and driver to
+`sidebar.footer.actions`. The sandbox's `usePluginAccount` hook exposes the
+plugin's saved connections and a `prepare` call that reaches its `extension`
+handler without resolving a database connection. Redshift uses that bridge for
+`redshift_clear_schema_cache`. The usual connection-scoped extension bridge
+resolves tunnel settings before dispatching and can reopen an SSM session.
+
 ## 1. Execution identity: distinguish pagination from a new run
 
 `src-tauri/src/plugins/driver.rs` `execute_query` and `execute_query_in_session`

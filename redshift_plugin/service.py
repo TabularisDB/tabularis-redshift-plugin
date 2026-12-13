@@ -12,6 +12,7 @@ from .config import Config, PluginError, cache_retention_minutes
 
 
 DEFAULT_CATALOG_MINUTES = 30
+CLEAR_CATALOG_METHOD = "redshift_clear_schema_cache"
 CATALOG_OPEN_WINDOW = 15
 CATALOG_IDENTITY_SQL = "SELECT current_namespace, current_database(), CAST(current_user AS VARCHAR(128)), current_user_id"
 CATALOG_METHODS = frozenset({
@@ -141,14 +142,37 @@ class Service:
                 if key[0] == connection_id:
                     del self.catalog_cache[key]
                     self.catalog_bytes -= len(payload)
-            if self.catalog_store:
-                self.catalog_store.invalidate(connection_id)
+            return self.catalog_store is None or self.catalog_store.invalidate(connection_id)
+
+    def clear_catalog_extension(self, params, operation):
+        if params.get("method") != CLEAR_CATALOG_METHOD:
+            raise PluginError("Unknown Redshift extension method", -32601)
+        # The account preparation bridge calls the plugin without resolving database
+        # credentials or tunnels. The UI supplies the ID from the saved connections.
+        context = params.get("context")
+        args = params.get("args")
+        if (not isinstance(context, dict) or context.get("plugin_id") != "amazon-redshift"
+                or context.get("scope") != "account-setup" or not isinstance(args, dict)
+                or set(args) != {"connection_id"}):
+            raise PluginError("Select an active saved Redshift connection", -32602)
+        connection_id = args["connection_id"]
+        if not isinstance(connection_id, str) or not connection_id.strip():
+            raise PluginError("Select an active saved Redshift connection", -32602)
+        operation.check()
+        if not self.invalidate_catalog(connection_id):
+            raise PluginError("Could not clear the local Redshift schema cache")
+        return {"cleared": True}
 
     def store_catalog(self, key, generation, minutes, payload, *, stored_at=None, disk_scope=None, revision=None):
         if len(payload) > CATALOG_MAX_BYTES:
             return
         with self.lock:
             if self.closed or generation != self.catalog_generation:
+                return
+            if disk_scope is not None:
+                if self.catalog_store.put(key[0], disk_scope, revision, minutes, payload) is False:
+                    return
+            elif revision is not None and revision != self.catalog_store.revision():
                 return
             old = self.catalog_cache.pop(key, None)
             if old:
@@ -158,8 +182,6 @@ class Service:
             while len(self.catalog_cache) > CATALOG_MAX_ENTRIES or self.catalog_bytes > CATALOG_MAX_BYTES:
                 _, (_, _, removed) = self.catalog_cache.popitem(last=False)
                 self.catalog_bytes -= len(removed)
-            if disk_scope is not None:
-                self.catalog_store.put(key[0], disk_scope, revision, minutes, payload)
 
     def lookup_catalog(self, key, minutes, operation):
         with self.lock:
@@ -169,8 +191,8 @@ class Service:
             cached = self.catalog_cache.get(key)
             if cached and (time.monotonic() - cached[0]) / 60 < min(minutes, cached[1]):
                 self.catalog_cache.move_to_end(key)
-                return self.catalog_generation, cached[2]
-            return self.catalog_generation, None
+                return cached[2]
+            return None
 
     def catalog_open_identity(self, route):
         with self.lock:
@@ -181,6 +203,8 @@ class Service:
             return None
 
     def handle(self, method, params, operation):
+        if method == "extension":
+            return self.clear_catalog_extension(params, operation)
         if method == "initialize":
             settings = params.get("settings") or {}
             if not isinstance(settings, dict):
@@ -232,6 +256,11 @@ class Service:
             # Never reuse metadata from a transaction or another saved connection.
             with self.lock:
                 minutes = config.get("schema_cache_minutes", self.catalog_minutes)
+                if minutes:
+                    # Capture both fences before authentication or identity discovery can block.
+                    generation = self.catalog_generation
+                    if self.catalog_store:
+                        revision = self.catalog_store.revision()
         owner = sid or ("request:" + uuid.uuid4().hex)
         entry = None
         try:
@@ -252,7 +281,7 @@ class Service:
                         str(params.get("table") or params.get("view_name") or ""),
                     )
                     catalog_key = (config.connection_id, fingerprint, *scope)
-                    generation, payload = self.lookup_catalog(catalog_key, minutes, operation)
+                    payload = self.lookup_catalog(catalog_key, minutes, operation)
                     if payload is not None:
                         return json.loads(payload)
                     if self.catalog_store:
@@ -265,9 +294,9 @@ class Service:
                                 operation.check()
                         if identity is not None:
                             disk_scope = config.persistent_catalog_scope(identity, scope)
-                            revision, saved = self.catalog_store.get(config.connection_id, disk_scope, minutes)
+                            saved_revision, saved = self.catalog_store.get(config.connection_id, disk_scope, minutes)
                             operation.check()
-                            if saved:
+                            if saved and saved_revision == revision:
                                 created, saved_minutes, payload = saved
                                 try:
                                     result = json.loads(payload)
@@ -276,7 +305,7 @@ class Service:
                                 else:
                                     stored_at = time.monotonic() - max(0, time.time() - created)
                                     self.store_catalog(catalog_key, generation, min(minutes, saved_minutes),
-                                                       payload, stored_at=stored_at)
+                                                       payload, stored_at=stored_at, revision=revision)
                                     return result
             if entry is None:
                 entry = self.acquire(config, owner, operation)
@@ -305,7 +334,7 @@ class Service:
             if method == "execute_query":
                 return self.execute(entry, owner, params, operation)
             result = self.metadata(entry, method, params, operation)
-            if generation is not None:
+            if catalog_key is not None and generation is not None:
                 operation.check()
                 payload = json.dumps(result, ensure_ascii=False).encode()
                 self.store_catalog(catalog_key, generation, minutes, payload,

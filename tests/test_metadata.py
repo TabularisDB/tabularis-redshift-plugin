@@ -1,5 +1,7 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from decimal import Decimal
+from threading import Event
 
 import pytest
 from redshift_plugin.backends import identifier
@@ -35,6 +37,114 @@ class Catalog:
             assert "table_name=('orders')" in sql
             return Result(rows=[['amount','numeric','YES',None,'Exact decimal']])
         raise AssertionError('Unexpected metadata SQL')
+
+
+def clear_catalog(service, connection_id):
+    return service.handle("extension", {
+        "method": "redshift_clear_schema_cache",
+        "args": {"connection_id": connection_id},
+        "context": {"plugin_id": "amazon-redshift", "scope": "account-setup"},
+        "secrets": {},
+    }, Operation(10))
+
+
+def test_clear_schema_cache_scopes_persistent_and_memory_entries(tmp_path, direct_params):
+    schemas = {}
+    queries = []
+
+    class DynamicCatalog(Catalog):
+        def execute(self, sql, operation, schema=None):
+            owner = self.config.connection_id
+            queries.append(owner)
+            if sql == CATALOG_IDENTITY_SQL:
+                return Result(rows=[["372c7dc5-6dca-4141-8807-2498d7e22045", "dev", "fixture", 100]])
+            return Result(rows=[[schemas.get(owner, "old")]])
+
+    store = CatalogStore(tmp_path / "catalog.sqlite3")
+    service = Service(DynamicCatalog, store)
+    owner = direct_params["connection_id"]
+    other = dict(direct_params, connection_id="other-connection")
+
+    def discover(params, driver):
+        return driver.handle("get_schemas", {"params": params}, Operation(10))
+
+    try:
+        assert discover(direct_params, service) == ["old"]
+        assert discover(other, service) == ["old"]
+        schemas.update({owner: "new", other["connection_id"]: "new"})
+
+        before = queries.copy()
+        assert clear_catalog(service, owner) == {"cleared": True}
+        assert queries == before
+        assert discover(other, service) == ["old"]
+        assert queries == before
+        with store.connect() as db:
+            assert db.execute("SELECT owner FROM snapshot").fetchall() == [("other-connection",)]
+
+        assert discover(direct_params, service) == ["new"]
+        reopened = Service(DynamicCatalog, store)
+        try:
+            assert discover(other, reopened) == ["old"]
+            assert discover(direct_params, reopened) == ["new"]
+        finally:
+            reopened.close()
+    finally:
+        service.close()
+
+
+@pytest.mark.parametrize("concurrent_process", [False, True])
+@pytest.mark.parametrize("paused_during", ["identity", "discovery"])
+def test_clear_schema_cache_fences_in_flight_discovery(tmp_path, direct_params, concurrent_process, paused_during):
+    entered, proceed = Event(), Event()
+    schemas = ["old"]
+
+    class SlowCatalog(Catalog):
+        def execute(self, sql, operation, schema=None):
+            phase = "identity" if sql == CATALOG_IDENTITY_SQL else "discovery"
+            row = (["372c7dc5-6dca-4141-8807-2498d7e22045", "dev", "fixture", 100]
+                   if phase == "identity" else [schemas[0]])
+            if not entered.is_set() and phase == paused_during:
+                entered.set()
+                assert proceed.wait(5)
+            return Result(rows=[row])
+
+    store = CatalogStore(tmp_path / "catalog.sqlite3")
+    service = Service(SlowCatalog, store)
+    invalidator = Service(catalog_store=CatalogStore(store.path)) if concurrent_process else service
+
+    def discover():
+        return service.handle("get_schemas", {"params": direct_params}, Operation(10))
+
+    try:
+        with ThreadPoolExecutor() as pool:
+            result = pool.submit(discover)
+            try:
+                assert entered.wait(5)
+                assert clear_catalog(invalidator, direct_params["connection_id"]) == {"cleared": True}
+            finally:
+                proceed.set()
+            assert result.result(timeout=5) == ["old"]
+
+        with store.connect() as db:
+            assert db.execute("SELECT owner FROM snapshot").fetchall() == []
+        assert not service.catalog_cache
+        schemas[0] = "new"
+        assert discover() == ["new"]
+    finally:
+        service.close()
+        if concurrent_process:
+            invalidator.close()
+
+
+def test_clear_schema_cache_reports_unwritable_persistent_store(tmp_path):
+    path = tmp_path / "catalog.sqlite3"
+    path.write_text("invalid database")
+    service = Service(catalog_store=CatalogStore(path))
+    try:
+        with pytest.raises(PluginError, match="Could not clear"):
+            clear_catalog(service, "connection")
+    finally:
+        service.close()
 
 
 def test_standard_metadata_and_view_name_contract(direct_params):

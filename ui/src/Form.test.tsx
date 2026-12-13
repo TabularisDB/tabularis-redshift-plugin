@@ -31,6 +31,10 @@ describe('connection form', () => {
     expect(screen.queryByLabelText('Port')).toBeNull();
     expect(screen.queryByLabelText('Database password')).toBeNull();
     fireEvent.change(screen.getByLabelText('AWS profile name'), {target: {value: 'explicit-test-only'}});
+    const advanced = screen.getByText('Advanced');
+    expect(advanced.closest('details')?.open).toBe(false);
+    fireEvent.click(advanced);
+    expect(advanced.closest('details')?.open).toBe(true);
     fireEvent.change(screen.getByLabelText('Schema cache retention (minutes)'), {target: {value: '1440'}});
     expect(screen.queryByLabelText('Workgroup name')).toBeNull();
     const persisted = JSON.parse(JSON.stringify(saved));
@@ -39,6 +43,8 @@ describe('connection form', () => {
     expect((screen.getByRole('radio', {name: 'Data API'}) as HTMLInputElement).checked).toBe(true);
     expect((screen.getByLabelText('Database authentication') as HTMLSelectElement).value).toBe('data_api_iam');
     expect((screen.getByLabelText('AWS profile name') as HTMLInputElement).value).toBe('explicit-test-only');
+    expect(screen.getByText('Advanced').closest('details')?.open).toBe(false);
+    fireEvent.click(screen.getByText('Advanced'));
     expect((screen.getByLabelText('Schema cache retention (minutes)') as HTMLInputElement).value).toBe('1440');
     expect(hide).toHaveBeenCalledWith(true);
   });

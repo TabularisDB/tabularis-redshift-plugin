@@ -43,11 +43,23 @@ class CatalogStore:
             db.execute("CREATE TABLE IF NOT EXISTS revision (counter INTEGER NOT NULL)")
             yield db
 
+    @staticmethod
+    def read_revision(db):
+        return db.execute("SELECT COALESCE(MAX(counter), 0) FROM revision").fetchone()[0]
+
+    def revision(self):
+        try:
+            with self.connect() as db:
+                return self.read_revision(db)
+        except (OSError, sqlite3.Error):
+            return None
+
     def get(self, owner, scope, minutes):
         now = time.time()
         try:
             with self.connect() as db:
-                revision = db.execute("SELECT COALESCE(MAX(counter), 0) FROM revision").fetchone()[0]
+                db.execute("BEGIN")
+                revision = self.read_revision(db)
                 row = db.execute("""SELECT created, minutes, payload FROM snapshot
                     WHERE owner = ? AND scope = ?""", (owner, scope)).fetchone()
                 if row and 0 <= (now - row[0]) / 60 < min(minutes, row[1]):
@@ -63,8 +75,8 @@ class CatalogStore:
         try:
             with self.connect() as db:
                 db.execute("BEGIN IMMEDIATE")
-                if db.execute("SELECT COALESCE(MAX(counter), 0) FROM revision").fetchone()[0] != revision:
-                    return
+                if self.read_revision(db) != revision:
+                    return False
                 db.execute("DELETE FROM snapshot WHERE created > ? OR (? - created) / 60 >= minutes", (now, now))
                 db.execute("INSERT OR REPLACE INTO snapshot VALUES (?, ?, ?, ?, ?)",
                            (owner, scope, now, minutes, payload))
@@ -78,8 +90,12 @@ class CatalogStore:
             pass
 
     def invalidate(self, owner):
-        if not self.path.is_file():
-            return
+        try:
+            self.path.lstat()
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
         try:
             with self.connect() as db:
                 db.execute("BEGIN IMMEDIATE")
@@ -87,4 +103,5 @@ class CatalogStore:
                 db.execute("UPDATE revision SET counter = counter + 1")
                 db.execute("DELETE FROM snapshot WHERE owner = ?", (owner,))
         except (OSError, sqlite3.Error):
-            pass
+            return False
+        return True
