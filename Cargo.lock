@@ -33,8 +33,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "redshift-plugin"
-version = "0.1.0-alpha.1"
+name = "amazon-redshift-plugin"
+version = "0.1.0"
 dependencies = [
  "serde_json",
 ]

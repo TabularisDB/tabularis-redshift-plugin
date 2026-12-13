@@ -1,5 +1,9 @@
 # Amazon Redshift driver implementation plan
 
+This is the original scaffold plan. For the implementation now under review,
+use the [README](../README.md), [development status](STATUS.md), and
+[verification matrix](TEST-MATRIX.md).
+
 Redshift speaks a PostgreSQL-derived wire protocol and dialect, but its catalog,
 types, paging and authentication differ from PostgreSQL. Each step below must
 be validated against a real Redshift cluster or Redshift Serverless workgroup,

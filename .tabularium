@@ -1,51 +1,166 @@
 {
-  "$schema": "https://registry.tabularis.dev/manifest.schema.json?kind=driver",
-  "id": "amazon-redshift",
   "name": "Amazon Redshift",
-  "version": "0.1.0-alpha.1",
-  "description": "Development scaffold for the Amazon Redshift database driver. Database connectivity and query execution are planned.",
-  "category": "database",
-  "tags": [
-    "driver",
-    "redshift",
-    "aws",
-    "warehouse",
-    "sql"
-  ],
-  "license": "Apache-2.0",
-  "color": "#8C4FFF",
-  "readme": "README.md",
-  "homepage": "https://github.com/TabularisDB/tabularis-redshift-plugin",
-  "documentation_url": "https://github.com/TabularisDB/tabularis-redshift-plugin#readme",
-  "min_runtime_version": "0.20.0",
-  "support": {
-    "issues_url": "https://github.com/TabularisDB/tabularis-redshift-plugin/issues"
-  },
+  "version": "0.1.0",
+  "description": "Amazon Redshift Direct SQL and AWS Data API connections",
   "kind": "driver",
-  "engine": "redshift",
+  "engine": "amazon-redshift",
   "paradigms": [
     "relational"
   ],
   "default_port": 5439,
-  "default_username": "awsuser",
-  "executable": "redshift-plugin",
+  "default_username": "",
+  "executable": "amazon-redshift-plugin",
   "capabilities": {
-    "schemas": false,
-    "views": false,
-    "routines": false,
+    "schemas": true,
+    "views": true,
+    "routines": true,
+    "routine_management": false,
     "file_based": false,
     "folder_based": false,
-    "connection_string": false,
+    "no_connection_required": false,
+    "identifier_quote": "\"",
     "alter_primary_key": false,
     "alter_column": false,
     "create_foreign_keys": false,
     "manage_tables": false,
-    "table_import": false,
+    "readonly": false,
+    "connection_string": true,
+    "read_only_queries": false,
+    "query_timeout": false,
     "table_export": false,
+    "table_import": false,
+    "table_copy": false,
     "explain": false,
-    "readonly": true,
-    "sql_dialect": "generic",
-    "identifier_quote": "\""
+    "supports_ssl": false,
+    "sql_dialect": "postgres",
+    "connection_string_example": "redshift://warehouse.example.com:5439/dev"
   },
-  "data_types": []
+  "data_types": [
+    {
+      "name": "SMALLINT",
+      "category": "numeric",
+      "requires_length": false,
+      "requires_precision": false
+    },
+    {
+      "name": "INTEGER",
+      "category": "numeric",
+      "requires_length": false,
+      "requires_precision": false
+    },
+    {
+      "name": "BIGINT",
+      "category": "numeric",
+      "requires_length": false,
+      "requires_precision": false
+    },
+    {
+      "name": "DECIMAL",
+      "category": "numeric",
+      "requires_length": false,
+      "requires_precision": false
+    },
+    {
+      "name": "REAL",
+      "category": "numeric",
+      "requires_length": false,
+      "requires_precision": false
+    },
+    {
+      "name": "DOUBLE PRECISION",
+      "category": "numeric",
+      "requires_length": false,
+      "requires_precision": false
+    },
+    {
+      "name": "VARCHAR",
+      "category": "string",
+      "requires_length": false,
+      "requires_precision": false
+    },
+    {
+      "name": "CHAR",
+      "category": "string",
+      "requires_length": false,
+      "requires_precision": false
+    },
+    {
+      "name": "BOOLEAN",
+      "category": "boolean",
+      "requires_length": false,
+      "requires_precision": false
+    },
+    {
+      "name": "DATE",
+      "category": "date",
+      "requires_length": false,
+      "requires_precision": false
+    },
+    {
+      "name": "TIMESTAMP",
+      "category": "date",
+      "requires_length": false,
+      "requires_precision": false
+    },
+    {
+      "name": "TIMESTAMPTZ",
+      "category": "date",
+      "requires_length": false,
+      "requires_precision": false
+    },
+    {
+      "name": "VARBYTE",
+      "category": "binary",
+      "requires_length": false,
+      "requires_precision": false
+    },
+    {
+      "name": "SUPER",
+      "category": "json",
+      "requires_length": false,
+      "requires_precision": false
+    }
+  ],
+  "id": "amazon-redshift",
+  "min_runtime_version": "0.36.0",
+  "license": "Apache-2.0",
+  "readme": "README.md",
+  "homepage": "https://github.com/TabularisDB/tabularis-redshift-plugin",
+  "connection_fields": {
+    "host": {
+      "label": "Endpoint",
+      "placeholder": "warehouse.example.com"
+    },
+    "port": {
+      "placeholder": "5439"
+    },
+    "username": {
+      "hidden": true
+    },
+    "password": {
+      "hidden": true
+    },
+    "database": {
+      "label": "Database"
+    }
+  },
+  "settings": [
+    {
+      "key": "schema_cache_minutes",
+      "label": "Schema cache retention (minutes)",
+      "type": "number",
+      "default": 30,
+      "description": "Time to keep local schema metadata, including across app restarts. Enter 0 to disable caching."
+    }
+  ],
+  "ui_extensions": [
+    {
+      "slot": "connection-modal.extra_fields",
+      "module": "ui/dist/index.js",
+      "api_version": "0.4.1",
+      "driver": "amazon-redshift"
+    }
+  ],
+  "icon": "https://awsfundamentals.com/assets/aws-icons/Arch_Amazon-Redshift_64.svg#svgView(viewBox(10,10,60,60))",
+  "color": "#8C4FFF"
 }
