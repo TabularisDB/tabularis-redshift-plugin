@@ -159,4 +159,7 @@ class Server:
 
 def main():
     logging.disable(logging.CRITICAL)
+    # Tabularis expects UTF-8 over pipes, including on Windows.
+    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")
     Server(Service(catalog_store=CatalogStore(default_path()))).serve(sys.stdin)
