@@ -1,4 +1,4 @@
-name: Native packages (no publication)
+name: Plugin packages (no publication)
 on:
   workflow_dispatch:
   push:
@@ -25,11 +25,11 @@ jobs:
             platform: win-x64
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
       - run: python -m pip install uv==0.12.18
@@ -37,14 +37,14 @@ jobs:
       - run: npm ci
         working-directory: ui
       - run: uv run --locked python scripts/build.py
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: amazon-redshift-${{ matrix.platform }}
           path: |
             dist/amazon-redshift-*.zip
             dist/amazon-redshift-*.zip.sha256
           if-no-files-found: error
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         if: matrix.platform == 'darwin-arm64'
         with:
           name: amazon-redshift-manifest

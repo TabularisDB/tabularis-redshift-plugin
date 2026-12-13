@@ -1,4 +1,4 @@
-"""Install a local native archive without overwriting an existing driver."""
+"""Install a local plugin archive without overwriting an existing driver."""
 
 import argparse
 import hashlib
@@ -32,9 +32,12 @@ def install(archive, destination):
         manifest = json.loads((stage / '.tabularium').read_text())
         if manifest.get('id') != 'amazon-redshift':
             raise RuntimeError('Unexpected plugin identity')
-        for required in (manifest['executable'], 'ui/dist/index.js', 'licenses/PYTHON-LICENSE.txt'):
+        license_file = 'LICENSE' if manifest['executable'] == 'plugin.py' else 'licenses/PYTHON-LICENSE.txt'
+        for required in (manifest['executable'], 'ui/dist/index.js', license_file):
             if not (stage / required).is_file():
-                raise RuntimeError('Incomplete native archive')
+                raise RuntimeError('Incomplete plugin archive')
+        if manifest['executable'] == 'plugin.py' and not (stage / '_vendor/botocore').is_dir():
+            raise RuntimeError('Missing packaged Python dependencies')
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(stage, destination)
         for path in stage.rglob('*'):

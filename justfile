@@ -10,5 +10,5 @@ test:
 build:
     uv run python scripts/build.py
 
-smoke:
-    uv run python scripts/smoke_package.py dist/amazon-redshift-plugin
+smoke archive:
+    uv run python scripts/smoke_package.py "{{archive}}" --manifest dist/default.tabularium

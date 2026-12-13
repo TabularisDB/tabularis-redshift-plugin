@@ -1,4 +1,4 @@
-"""Exercise the installed binary in an unrelated working directory."""
+"""Exercise the installed plugin in an unrelated working directory."""
 import argparse
 import json
 import os
@@ -7,6 +7,7 @@ from queue import Empty, Queue
 import subprocess
 import tempfile
 import shutil
+import sys
 from threading import Thread
 import zipfile
 
@@ -27,27 +28,31 @@ def smoke(stage, standalone=None, release_tag=None):
         manifest = json.loads((installed / '.tabularium').read_text())
         if standalone:
             expected = json.loads(standalone.read_text())
-            if os.name == 'nt':
-                expected['executable'] += '.exe'
             assert expected == manifest, 'Standalone manifest does not match the archive'
         if release_tag:
             assert release_tag == f'v{manifest["version"]}', 'Manifest version does not match the release tag'
-        binary = installed / manifest['executable']
-        assert binary.is_file() and (installed / 'ui/dist/index.js').is_file()
-        assert (installed / 'licenses/PYTHON-LICENSE.txt').is_file()
+        entry = installed / manifest['executable']
+        assert entry.name == 'plugin.py' and entry.is_file()
+        for path in ('ui/dist/index.js', 'LICENSE', '_vendor/redshift_connector/files/redshift-ca-bundle.crt'):
+            assert (installed / path).is_file()
+        assert list((installed / '_vendor/botocore/data/redshift-data').glob('*/service-2.json*'))
+        assert list((installed / '_vendor/lxml').glob('etree.*.pyd' if os.name == 'nt' else 'etree.*.so'))
+        assert not list(installed.rglob('*.pyc'))
+        assert not list(installed.rglob('*.exe'))
         env = {'PATH': '/usr/bin:/bin', 'HOME': work, 'AWS_EC2_METADATA_DISABLED': 'true', 'LANG': 'en_US.UTF-8'}
         if os.name == 'nt':
             system_root = Path(os.environ['SYSTEMROOT'])
             env.update(SYSTEMROOT=str(system_root), PATH=str(system_root / 'System32'),
                        USERPROFILE=work, LOCALAPPDATA=str(Path(work) / 'AppData' / 'Local'),
                        APPDATA=str(Path(work) / 'AppData' / 'Roaming'), TEMP=work, TMP=work)
-        smoke_protocol(binary, work, env)
-    print('Installed binary: initialize, fail-closed validation, optional methods and shutdown passed')
+        # Ignore system and virtual environment site-packages so only the bundle supplies dependencies.
+        smoke_protocol([sys.executable, '-S', str(entry)], work, env)
+    print('Installed plugin: initialize, fail-closed validation, optional methods and shutdown passed')
 
 
-def smoke_protocol(binary, work, env):
+def smoke_protocol(command, work, env):
     with tempfile.TemporaryFile() as stderr, subprocess.Popen(
-        [str(binary)], cwd=work, env=env, stdin=subprocess.PIPE,
+        command, cwd=work, env=env, stdin=subprocess.PIPE,
         stdout=subprocess.PIPE, stderr=stderr, encoding='utf-8',
     ) as process:
         lines = Queue()

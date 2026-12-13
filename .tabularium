@@ -9,7 +9,7 @@
   ],
   "default_port": 5439,
   "default_username": "",
-  "executable": "amazon-redshift-plugin",
+  "executable": "plugin.py",
   "capabilities": {
     "schemas": true,
     "views": true,

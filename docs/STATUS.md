@@ -1,4 +1,4 @@
-# Development status — 2026-12-12
+# Development status — 2026-12-13
 
 This is a resumable development preview, not acceptance of the full requested release.
 
@@ -12,7 +12,7 @@ This is a resumable development preview, not acceptance of the full requested re
 - JSON-RPC concurrency, cancellation notifications, session release and idle cleanup.
 - Bounded results, conservative uncertain-outcome handling, standard metadata RPCs.
 - Mode-specific React form using actual host extra/keychain APIs, no fake endpoints.
-- Registry-schema validation and native archive build/smoke scripts; no publishing job.
+- Registry-schema validation and script archive build/smoke scripts; no publishing job.
 - Architecture, permissions, live opt-in instructions and separate host proposals.
 
 ## Verification
@@ -24,13 +24,16 @@ This is a resumable development preview, not acceptance of the full requested re
 - React form suite: 4 tests passed; typecheck and production IIFE build passed.
 - Official registry schema fetched and checked; it rejects the scaffold's `$schema`
   instance property, which was removed. Date type category corrected to `date`.
-- macOS arm64 archive build and extracted-binary smoke passed. The archive is
-  `dist/amazon-redshift-0.1.0-darwin-arm64.zip` (approximately 36 MiB). Smoke testing
-  extracts it to a temporary directory, removes development PATH/Python access,
-  uses an empty HOME, then checks initialize, failed validation, optional methods
-  and explicit shutdown. EOF cleanup is covered in the Python tests.
+- macOS arm64 archive build and extracted-script smoke passed. The archive is
+  `dist/amazon-redshift-0.1.0-darwin-arm64.zip`. Smoke testing extracts it outside
+  the build directory, disables interpreter site-packages, uses an empty HOME,
+  then checks initialize, failed validation, optional methods and shutdown.
+  EOF cleanup is covered in the Python tests.
   The standalone `dist/default.tabularium` matches the archive manifest and the
   build enforces the version on tag events. No registry installation was run.
+- Tabularis 0.36.0 started the script preview through CPython 3.13 on macOS
+  arm64. The Direct SQL and Data API QA queries passed through Tabularis MCP.
+  The contributor confirmed that the Windows x64 script preview works.
 - Final review found the runtime gate parses a plain semver despite the registry's
   range description: min_runtime_version is `0.36.0`, without a comparison prefix.
 - Live Direct SQL succeeded on the designated QA warehouse through the saved
@@ -50,7 +53,7 @@ This is a resumable development preview, not acceptance of the full requested re
   `7e794bb7b73796694d426c1e57112a6c00c65d91`. Native UI access now works. The compact themed form and visible Database field
   were inspected. The user saved and reopened a QA connection; the password was
   represented as stored in Keychain. Full desktop lifecycle acceptance remains open.
-- No Git push, tag, release, registry submission, external message, or paid resource.
+- Build workflows do not create tags, release assets, or registry submissions.
 
 ## Open acceptance items and exact next steps
 
@@ -64,9 +67,8 @@ This is a resumable development preview, not acceptance of the full requested re
    `scripts/live_test.py`. Then execute the mode/target/auth matrix in
    `LIVE-TESTING.md`, especially Serverless cancellation and session reuse expiry.
 4. Preserve arbitrary-query type metadata in the host QueryResult/grid/export.
-5. Execute the prepared native CI matrix on other platforms. Only a native local
-   macOS arm64 artifact can be claimed from this session. Signing/notarization is
-   unavailable; no trusted signature is claimed.
+5. Execute the script archive CI matrix and check installation on Linux and
+   Intel macOS. No trusted signature or notarization is claimed.
 
 ## Known implementation scope limits
 

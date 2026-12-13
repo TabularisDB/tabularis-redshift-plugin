@@ -1,5 +1,4 @@
-"""Build a self-contained native archive without publishing it."""
-import importlib.metadata
+"""Build a Tabularis script archive with locked dependencies."""
 import hashlib
 import json
 import os
@@ -8,68 +7,81 @@ import platform
 import shutil
 import subprocess
 import sys
-import sysconfig
+import tempfile
 import zipfile
+
+from jsonschema import validate
+
+from smoke_package import smoke
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def bundle_dependencies(stage, requirements):
+    uv = shutil.which('uv')
+    subprocess.run(
+        [uv, 'export', '--quiet', '--locked', '--no-dev', '--no-emit-project',
+         '--no-header', '--output-file', str(requirements)],
+        cwd=ROOT, check=True,
+    )
+    subprocess.run(
+        [uv, 'pip', 'install', '--python', sys.executable, '--target', str(stage / '_vendor'),
+         '--link-mode', 'copy', '--only-binary', ':all:', '--require-hashes', '-r', str(requirements)],
+        cwd=ROOT, check=True,
+    )
+
+
 def build():
-    manifest = json.loads((ROOT / '.tabularium').read_text())
-    if os.getenv('GITHUB_REF_TYPE') == 'tag' and os.getenv('GITHUB_REF_NAME') != f'v{manifest["version"]}':
+    if sys.version_info[:2] != (3, 13):
+        raise SystemExit('Build plugin archives with Python 3.13.')
+    manifest_path = ROOT / '.tabularium'
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    schema = ROOT / 'docs/reference/registry-driver.schema.json'
+    validate(manifest, json.loads(schema.read_text(encoding='utf-8')))
+    release_tag = os.getenv('GITHUB_REF_NAME') if os.getenv('GITHUB_REF_TYPE') == 'tag' else None
+    if release_tag and release_tag != f'v{manifest["version"]}':
         raise SystemExit('Release tag must be v followed by the .tabularium version')
+
     subprocess.run([sys.executable, '-m', 'pytest', '-q'], cwd=ROOT, check=True)
     npm = shutil.which('npm')
-    subprocess.run([npm, 'run', 'typecheck'], cwd=ROOT / 'ui', check=True)
-    subprocess.run([npm, 'test'], cwd=ROOT / 'ui', check=True)
-    subprocess.run([npm, 'run', 'build'], cwd=ROOT / 'ui', check=True)
-    subprocess.run([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean',
-                    '--onedir', '--name', 'amazon-redshift-plugin',
-                    '--collect-all', 'redshift_connector', '--collect-all', 'boto3',
-                    '--collect-all', 'botocore', '--collect-all', 'certifi',
-                    'plugin.py'], cwd=ROOT, check=True)
-    stage = ROOT / 'dist' / 'amazon-redshift-plugin'
-    suffix = '.exe' if sys.platform == 'win32' else ''
-    manifest['executable'] = 'amazon-redshift-plugin' + suffix
-    (stage / '.tabularium').write_text(json.dumps(manifest, indent=2) + '\n')
-    standalone_manifest = stage.parent / 'default.tabularium'
-    shutil.copy2(ROOT / '.tabularium', standalone_manifest)
-    shutil.copytree(ROOT / 'ui' / 'dist', stage / 'ui' / 'dist', dirs_exist_ok=True)
-    shutil.copytree(ROOT / 'docs', stage / 'docs', dirs_exist_ok=True)
-    shutil.copytree(ROOT / 'assets', stage / 'assets', dirs_exist_ok=True)
-    for name in ('README.md', 'LICENSE', 'uv.lock'):
-        shutil.copy2(ROOT / name, stage / name)
-    licenses = stage / 'licenses'
-    licenses.mkdir(exist_ok=True)
-    inventory = []
-    for distribution in importlib.metadata.distributions():
-        name = distribution.metadata['Name']
-        inventory.append({'name': name, 'version': distribution.version})
-        for file in distribution.files or []:
-            if any(part.lower() in ('licenses', 'license', 'license.txt', 'license.md', 'notice') for part in file.parts):
-                source = Path(distribution.locate_file(file))
-                if source.is_file():
-                    target = licenses / name / str(file)
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(source, target)
-    python_license = next((p for p in (Path(sysconfig.get_path('stdlib')) / 'LICENSE.txt',
-                                      Path(sys.base_prefix) / 'LICENSE.txt') if p.is_file()), None)
-    if python_license is None:
-        raise RuntimeError('Python runtime license was not found')
-    shutil.copy2(python_license, licenses / 'PYTHON-LICENSE.txt')
-    (stage / 'build-inventory.json').write_text(json.dumps(dict(python=sys.version,platform=platform.platform(),packages=inventory),indent=2))
+    for task in ('typecheck', 'test', 'build'):
+        subprocess.run([npm, 'run', task], cwd=ROOT / 'ui', check=True)
+
     system = {'Darwin': 'darwin', 'Linux': 'linux', 'Windows': 'win'}[platform.system()]
-    arch = 'arm64' if platform.machine().lower() in ('arm64','aarch64') else 'x64'
-    archive = ROOT / 'dist' / f'amazon-redshift-{manifest["version"]}-{system}-{arch}.zip'
-    with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as output:
-        for file in sorted(stage.rglob('*')):
-            if file.is_file():
-                output.write(file, file.relative_to(stage))
-    archive.with_suffix(archive.suffix + '.sha256').write_text(
-        hashlib.sha256(archive.read_bytes()).hexdigest() + '  ' + archive.name + '\n')
-    subprocess.run([sys.executable, str(ROOT / 'scripts' / 'smoke_package.py'), str(archive),
-                    '--manifest', str(standalone_manifest)], check=True)
-    print(archive)
+    arch = 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x64'
+    filename = f'amazon-redshift-{manifest["version"]}-{system}-{arch}.zip'
+    output = ROOT / 'dist'
+    output.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output) as temp:
+        stage = Path(temp) / 'plugin'
+        stage.mkdir()
+        bundle_dependencies(stage, Path(temp) / 'requirements.txt')
+        for name in ('.tabularium', 'plugin.py', 'README.md', 'LICENSE', 'uv.lock'):
+            shutil.copy2(ROOT / name, stage / name)
+        for directory in ('redshift_plugin', 'ui/dist', 'assets', 'docs'):
+            shutil.copytree(ROOT / directory, stage / directory)
+
+        archive = Path(temp) / filename
+        with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as bundle:
+            for file in sorted(stage.rglob('*')):
+                relative = file.relative_to(stage)
+                if '__pycache__' in relative.parts or file.suffix == '.pyc':
+                    continue
+                # Runtime imports do not need package installation locks or console wrappers.
+                if relative.as_posix() == '_vendor/.lock':
+                    continue
+                if relative.parts[:2] in (('_vendor', 'bin'), ('_vendor', 'Scripts')):
+                    continue
+                if relative.parent.as_posix() == '_vendor/setuptools' and file.suffix == '.exe':
+                    continue
+                if file.is_file():
+                    bundle.write(file, relative.as_posix())
+        smoke(archive, standalone=manifest_path, release_tag=release_tag)
+        checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+        archive.replace(output / filename)
+        (output / (filename + '.sha256')).write_text(f'{checksum}  {filename}\n', encoding='utf-8')
+        shutil.copy2(manifest_path, output / 'default.tabularium')
+    print(output / filename)
 
 
 if __name__ == '__main__':

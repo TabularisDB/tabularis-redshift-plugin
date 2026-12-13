@@ -17,10 +17,11 @@ explicit TLS **Certificate only**. TLS still verifies the certificate chain.
 The hostname cannot be verified because Tabularis passes a loopback address to
 the Python connector. Live database access through the updated forwarding routes is pending verification.
 
-## Install the native bundle
+## Install the plugin bundle
 
-Requires Tabularis **0.36.0 or later**. The tested host and its keychain contract
-are recorded in [development status](docs/STATUS.md).
+Requires Tabularis **0.36.0 or later** and **CPython 3.13** matching the archive's
+architecture. The tested host and its keychain contract are recorded in
+[development status](docs/STATUS.md).
 
 Build the local macOS Apple Silicon archive by following
 [Development and verification](#development-and-verification). In `dist/`,
@@ -31,13 +32,14 @@ Extract its contents into:
 ~/Library/Application Support/tabularis/plugins/drivers/amazon-redshift/
 ```
 
-The directory must directly contain `.tabularium`, `amazon-redshift-plugin`,
-`_internal/`, and `ui/dist/index.js`. Keep the entire `_internal` directory.
-Restart Tabularis or toggle the driver in Settings. No Python or pip installation
-is needed. The bundle is not Developer ID signed or notarized; any bootloader
-ad-hoc signing is not a trusted distribution signature. Do not remove quarantine
-protections automatically. Linux uses `~/.local/share/tabularis/plugins/drivers/`;
-Windows uses `%APPDATA%/tabularis/plugins/drivers/` and an `.exe` manifest entry.
+The directory must directly contain `.tabularium`, `plugin.py`, `redshift_plugin/`,
+`_vendor/`, and `ui/dist/index.js`. The AWS SDK and connector are included.
+Restart Tabularis or toggle the driver in Settings. If the application does not
+find the right Python version, set the absolute path to Python 3.13 in the driver
+settings. On Windows choose the x64 interpreter for the Windows x64 archive.
+Linux uses `~/.local/share/tabularis/plugins/drivers/` and Windows uses
+`%APPDATA%/tabularis/plugins/drivers/`. The same `plugin.py` entry applies on all
+platforms. The bundle has no project signature or notarization.
 
 ## Connection configuration
 
@@ -198,7 +200,7 @@ uv sync --locked
 uv run pytest -q
 (cd ui && npm test && npm run typecheck)
 uv run python scripts/build.py
-uv run python scripts/smoke_package.py dist/amazon-redshift-plugin
+uv run python scripts/smoke_package.py dist/amazon-redshift-0.1.0-darwin-arm64.zip --manifest dist/default.tabularium
 ```
 
 The default tests are offline, disable local AWS config paths, forbid sockets and
@@ -206,12 +208,19 @@ use fake adapters or botocore Stubber. They are not Redshift compatibility tests
 See [live testing](docs/LIVE-TESTING.md) for the opt-in nonmutating script and required
 explicit test parameters. No live resources were provisioned or modified.
 
-The native CI matrix prepares Linux x64/arm64, macOS x64/arm64 and Windows x64
-archives. Only the local macOS arm64 build is exercised here. The workflow uploads
+The CI matrix builds Linux x64/arm64, macOS x64/arm64 and Windows x64 archives
+with platform-specific Python dependencies. The workflow uploads
 build artifacts only. Each archive has a SHA-256 checksum, and the macOS ARM64 job
 also uploads `dist/default.tabularium` for the standalone release asset. Pushes
 of version tags run the build and require the tag to match the manifest version
 (`v0.1.0` for this tree). Registry installation requires published release assets.
+
+For the first release, attach the tested platform ZIPs, their checksums, and
+`default.tabularium` to the GitHub Release for the matching tag. Submit this
+repository to [Tabularium](https://registry.tabularis.dev/submit) using a GitHub
+account with the required repository access. Once listed, verify installation on
+a clean Tabularis profile with Python 3.13 and run Test Connection and a paged
+query. See the [publishing guide](https://tabularis.dev/wiki/plugin-development).
 
 See [test matrix](docs/TEST-MATRIX.md), [architecture](docs/ADR-001.md), [host dependencies](docs/HOST-INTEGRATION.md)
 and [reproducible status](docs/STATUS.md). The retained Rust scaffold is not the
@@ -228,4 +237,4 @@ runtime; do not use its old Cargo commands to install this plugin.
   [ExecuteStatement](https://docs.aws.amazon.com/redshift-data/latest/APIReference/API_ExecuteStatement.html),
   [Redshift cursors](https://docs.aws.amazon.com/redshift/latest/dg/declare.html).
 
-Apache-2.0. Bundled third-party licenses are included in each native archive.
+Apache-2.0. Bundled third-party license notices are retained in each archive.

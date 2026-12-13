@@ -7,5 +7,6 @@
   authentication and Keychain fields.
 - Add catalog browsing, bounded query results, cancellation and configurable
   schema caching.
-- Package the Python runtime and connection form as a native development archive.
+- Package the Python driver, locked dependencies and connection form for Tabularis.
+  The archive runs with CPython 3.13.
   See the [verification matrix](docs/TEST-MATRIX.md) for release prerequisites.

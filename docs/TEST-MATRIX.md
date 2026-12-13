@@ -63,8 +63,9 @@ MFA profiles are rejected before they can read protocol stdin.
 | Export | Grid CSV/JSON preserves decimal strings, bigint, NULL and base64 | Direct and Data API desktop samples preserve digits, bytes and Unicode. JSON distinguishes null, empty text and literal "NULL". CSV distinguishes empty text while emitting the same text for SQL NULL and literal "NULL" |
 | Export | Arbitrary-query column type metadata survives host/export | Host QueryResult proposal pending |
 | Export | SQL dump/table export/import | Unsupported; corresponding capabilities disabled |
-| Packaging | Archive includes manifest, runtime, dependencies, UI and licenses | Native macOS arm64 build and extracted smoke passed |
-| Packaging | Linux/macOS Intel/Windows artifacts | Native CI matrix prepared, not executed here |
+| Packaging | Archive includes script, manifest, locked dependencies, UI and licenses | macOS arm64 archive and extracted stdio smoke passed with CPython 3.13 |
+| Packaging | Windows and macOS desktop load `plugin.py` | Contributor confirmed the Windows x64 script preview. Direct SQL and Data API QA probes passed through Tabularis on macOS arm64 |
+| Packaging | Linux and macOS Intel desktop installation | Platform matrix prepared; desktop verification pending |
 | Release | Standalone manifest, checksum, release tag matching and registry installation | Local assets and version check prepared; registry installation pending |
 | Docs | Commands, examples without secrets, supported auth/limits, live status | Files supplied; installation examples still need desktop acceptance |
 
@@ -95,7 +96,7 @@ desktop editor path are pending.
    deliberately rejected authentication cases separately.
 3. Use the same test resources for the desktop grid/export, cancellation and
    SSM cache checks. Record any host limitation next to the affected row.
-4. Run the native CI matrix on the four remaining platforms and test the
+4. Run the CI package matrix and test the
    extracted archive on each. An archive that passes the stdio smoke still
    needs an install check in Tabularis.
 5. After release authorization, use the same validated version for the tag,
