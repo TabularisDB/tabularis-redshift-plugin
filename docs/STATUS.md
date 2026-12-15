@@ -73,16 +73,14 @@ This is a resumable development preview, not acceptance of the full requested re
 ## Known implementation scope limits
 
 Routine discovery lists visible stored procedures and functions through
-SVV_REDSHIFT_FUNCTIONS with overload signatures in Direct and Data API.
-Definition and parameter detail, edit, drop and execution remain outside the
-implementation. Both paths were exercised with offline fixtures.
+SVV_REDSHIFT_FUNCTIONS provides overload signatures in Direct and Data API.
+Routine parameters and definitions, registered Spectrum objects, view and table
+definitions, and key annotations now have offline fixture coverage.
 
-Direct supports bounded SELECT via cursors, command DML/DDL and explicit sessions;
-SHOW/EXPLAIN/CALL and user-managed SQL cursors are not exposed. Data API has no
-explicit editor transaction or batch mapping. Catalog discovery is local/datashare,
-not comprehensive external catalog discovery. View definitions and constraint
-annotations are deferred. UI mutations can still appear in some host contexts
-because readonly cannot safely be used as a cosmetic flag; their handlers fail.
+Direct supports bounded SELECT via cursors, command DML/DDL and explicit sessions.
+The editor can run SHOW, EXPLAIN, CALL and bounded refcursor FETCH. Data API maps
+explicit editor transactions and native transactional batches. Live and desktop
+checks for the new features are listed in [the verification matrix](TEST-MATRIX.md).
 
 Idle resources expire after five minutes (reaper runs every ten seconds). Shutdown
 requests cancellation and joins workers; unreachable services can delay shutdown
@@ -154,7 +152,8 @@ interval to become visible.
 Set Schema cache retention (minutes) in plugin settings to any non-negative
 number. The optional value on a saved connection takes precedence, including
 zero to disable caching. An empty field inherits the plugin default of 30
-minutes. Batch column requests still use a single catalog query on a cache miss.
+minutes. Batch column requests read the catalog in one query and additionally
+read key metadata for each visible local table on a cache miss.
 On macOS the disk cache is at
 `~/Library/Caches/tabularis/amazon-redshift/catalog-v1.sqlite3`.
 For SSM, the plugin authenticates and reads a single row containing the

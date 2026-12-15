@@ -1,14 +1,38 @@
 import io
 import json
+import ssl
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 import pytest
+from redshift_connector.error import InterfaceError, OperationalError
 from redshift_plugin.service import Service
 from redshift_plugin.operations import Operation
 from redshift_plugin.results import Result
 from redshift_plugin.rpc import Server, safe_error
 from redshift_plugin.config import PluginError
+
+
+@pytest.mark.parametrize(("error", "expected"), [
+    (InterfaceError("Server refuses SSL"), "could not negotiate TLS"),
+    (InterfaceError("BrokenPipe: server socket closed. fixture-secret"), "closed unexpectedly"),
+    (InterfaceError("communication error", ConnectionResetError("fixture-secret")), "closed unexpectedly"),
+    (OperationalError("connection time out", TimeoutError("fixture-secret")), "Timed out opening"),
+    (InterfaceError("server requesting password authentication, but no password was provided"), "requested a database password"),
+    (InterfaceError("fixture-secret"), "request failed"),
+])
+def test_direct_error_diagnostics_are_redacted(error, expected):
+    message = safe_error(error)["message"]
+    assert expected in message
+    assert "fixture-secret" not in message
+
+
+def test_direct_tls_hostname_error_survives_driver_wrapper():
+    cause = ssl.SSLCertVerificationError("fixture-secret")
+    cause.verify_code = 62
+    message = safe_error(InterfaceError("communication error", cause))["message"]
+    assert "hostname verification failed" in message
+    assert "fixture-secret" not in message
 
 
 class Fake:

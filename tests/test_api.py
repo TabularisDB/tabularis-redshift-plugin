@@ -165,3 +165,107 @@ def test_api_transactions_not_falsely_reported_supported(api_config,sql):
     with pytest.raises(PluginError,match='transactions'):
         DataAPI(api_config,client).execute(sql,Operation(10))
     client.execute_statement.assert_not_called()
+
+
+def test_explicit_transactions_share_session_and_release_rolls_back(api_params):
+    from redshift_plugin.service import Service
+
+    client = Mock()
+    client.execute_statement.return_value = {"Id": SID, "SessionId": SID}
+    client.describe_statement.return_value = {"Status": "FINISHED", "HasResultSet": False}
+    service = Service(lambda config: DataAPI(config, client))
+
+    def run(sql):
+        return service.handle("execute_query", {
+            "params": api_params, "session_id": "tx", "query": sql,
+        }, Operation(10))
+
+    try:
+        assert run("BEGIN")["in_transaction"]
+        assert run("INSERT INTO fixture VALUES (1)")["in_transaction"]
+        with pytest.raises(PluginError, match="unavailable"):
+            run("TRUNCATE fixture")
+        assert run("COMMIT")["in_transaction"] is False
+        assert run("BEGIN")["in_transaction"]
+        service.handle("release_session", {"session_id": "tx"}, Operation(10))
+        assert not service.sessions
+        calls = [call.kwargs for call in client.execute_statement.call_args_list]
+        assert [call["Sql"] for call in calls] == [
+            "BEGIN", "INSERT INTO fixture VALUES (1)", "COMMIT", "BEGIN", "ROLLBACK",
+        ]
+        assert all(call["SessionId"] == SID for call in calls[1:])
+        assert len({call["ClientToken"] for call in calls}) == len(calls)
+    finally:
+        service.close()
+
+
+def test_uncertain_commit_allows_only_rollback(api_config):
+    client = Mock()
+    client.execute_statement.return_value = {"Id": SID, "SessionId": SID}
+    client.describe_statement.side_effect = [
+        {"Status": "FINISHED"}, TimeoutError(), {"Status": "FINISHED"},
+    ]
+    db = DataAPI(api_config, client)
+    db.execute("BEGIN", Operation(10), editor_session=True)
+    with pytest.raises(TimeoutError):
+        db.execute("COMMIT", Operation(10), editor_session=True)
+    assert db.transaction_uncertain
+    with pytest.raises(PluginError, match="uncertain"):
+        db.execute("SELECT 1", Operation(10))
+    db.execute("ROLLBACK", Operation(10), editor_session=True)
+    assert not db.in_transaction and not db.transaction_uncertain
+    client.cancel_statement.assert_called_once_with(Id=SID)
+
+
+def test_native_transactional_batch_parameters_and_retained_pages(api_params):
+    from redshift_plugin.service import Service
+
+    client = boto3.client("redshift-data", region_name="eu-west-1",
+                          aws_access_key_id="fixture", aws_secret_access_key="fixture")
+    stub = Stubber(client)
+    queries = ["SELECT CAST(:number AS INTEGER)", "UPDATE fixture SET n = :number"]
+    stub.add_response("batch_execute_statement", {"Id": SID, "SessionId": SID}, {
+        "Database": "dev", "WorkgroupName": "test-workgroup", "Sqls": queries,
+        "ClientToken": ANY, "SessionKeepAliveSeconds": 60, "ExecutionMode": "TRANSACTION",
+        "Parameters": [{"name": "number", "value": "42"}],
+    })
+    stub.add_response("describe_statement", {"Id": SID, "Status": "FINISHED", "SubStatements": [
+        {"Id": SID + ":1", "Status": "FINISHED", "HasResultSet": True, "Duration": 2000000},
+        {"Id": SID + ":2", "Status": "FINISHED", "HasResultSet": False, "ResultRows": 1},
+    ]}, {"Id": SID})
+    stub.add_response("get_statement_result", {
+        "ColumnMetadata": [{"name": "n", "typeName": "integer"}],
+        "Records": [[{"longValue": 42}], [{"longValue": 43}]],
+    }, {"Id": SID + ":1"})
+    service = Service(lambda config: DataAPI(config, client))
+    params = {"params": api_params, "queries": queries, "parameters": {"number": "42"}, "limit": 1, "session_id": "batch"}
+    try:
+        with stub:
+            first = service.handle("execute_query_batch", params, Operation(10))
+            second = service.handle("execute_query_batch", dict(params, page=2), Operation(10))
+            back = service.handle("execute_query_batch", params, Operation(10))
+            all_rows = service.handle("execute_query_batch", dict(params, limit=None), Operation(10))
+        assert first["results"][0]["result"]["rows"] == [[42]]
+        assert second["results"][0]["result"]["rows"] == [[43]]
+        assert first["results"][0]["execution_time_ms"] == 2
+        assert first["results"][1]["result"]["affected_rows"] == 1
+        assert all_rows["results"][0]["result"]["rows"] == [[42], [43]]
+        assert back == first and not first["in_transaction"]
+        stub.assert_no_pending_responses()
+    finally:
+        service.close()
+
+
+def test_failed_batch_reports_each_item_and_rejects_transaction_controls(api_config):
+    client = Mock()
+    client.batch_execute_statement.return_value = {"Id": SID}
+    client.describe_statement.return_value = {"Status": "FAILED", "Error": "private value"}
+    db = DataAPI(api_config, client)
+    for sql in ("ROLLBACK", "TRUNCATE fixture"):
+        with pytest.raises(PluginError, match="owns its transaction"):
+            db.execute_batch(["SELECT 1", sql], Operation(10))
+    client.batch_execute_statement.assert_not_called()
+    results = db.execute_batch(["SELECT 1", "UPDATE fixture SET n = 1"], Operation(10))
+    assert len(results) == 2
+    assert all(result is None and SID in error and "private value" not in error
+               for result, error, _ in results)

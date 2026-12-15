@@ -3,13 +3,42 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
+import socket
+import ssl
 import sys
 import threading
 import time
+from redshift_connector.error import InterfaceError, OperationalError
 from .config import PluginError
 from .catalog_store import CatalogStore, default_path
 from .operations import Operation
 from .service import Service
+
+
+def direct_error(error):
+    if not isinstance(error, (InterfaceError, OperationalError)):
+        return None
+    detail = error.args[0] if error.args and isinstance(error.args[0], str) else ""
+    cause = error.args[1] if len(error.args) > 1 else None
+    # Match SDK-generated diagnostics and return fixed messages instead of raw exceptions.
+    if isinstance(cause, ssl.SSLCertVerificationError):
+        if cause.verify_code in (62, 64):
+            return "Redshift TLS hostname verification failed. Check whether the endpoint matches the server certificate."
+        return "Redshift TLS certificate verification failed. Check the certificate chain presented by the endpoint."
+    if isinstance(cause, ssl.SSLError) or detail == "Server refuses SSL":
+        return "Redshift could not negotiate TLS. Check whether the endpoint or load balancer forwards the Redshift TLS handshake."
+    if isinstance(cause, socket.gaierror) or detail == "Unable to determine ip for host %s port %s":
+        return "Redshift endpoint could not be resolved. Check the DNS name and VPN connection."
+    if isinstance(cause, TimeoutError) or detail == "connection time out":
+        return "Timed out opening the Redshift connection. Check the network route and load balancer target."
+    if detail.startswith("BrokenPipe: server socket closed") or detail == "connection is closed" or isinstance(
+        cause, (ConnectionResetError, BrokenPipeError)
+    ):
+        return ("The Redshift connection closed unexpectedly. Open a new SQL tab and check the load balancer "
+                "and idle timeout if it recurs. For writes, verify the SQL outcome before retrying.")
+    if "no password was provided" in detail:
+        return "Redshift requested a database password. Re-enter it in the connection settings."
+    return None
 
 
 def safe_error(error):
@@ -32,6 +61,8 @@ def safe_error(error):
         code = error.args[0].get('C')
     if code in codes:
         return {'code': -32000, 'message': codes[code]}
+    if message := direct_error(error):
+        return {"code": -32000, "message": message}
     if name in ("SSOTokenLoadError", "UnauthorizedSSOTokenError", "TokenRetrievalError"):
         message = "AWS SSO login expired or missing. Run aws sso login --profile YOUR_TEST_PROFILE, then reconnect."
     elif name in ("NoCredentialsError", "PartialCredentialsError", "ProfileNotFound"):

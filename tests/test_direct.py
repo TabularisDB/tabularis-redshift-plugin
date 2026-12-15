@@ -138,3 +138,35 @@ def test_begin_and_failed_transaction_rollback(direct_params):
     db.execute('ROLLBACK',Operation(10),schema='public')
     assert connection.commands==['ROLLBACK']
     assert not db.in_transaction
+
+
+@pytest.mark.parametrize("sql", ["SHOW search_path", "EXPLAIN SELECT 1", "CALL demo(1)"])
+def test_direct_statement_rowsets_use_grid_without_declare(direct_params, sql):
+    connection = Connection()
+    db = Direct(Config.parse(direct_params), lambda _: connection)
+    try:
+        connection.commands.clear()
+        result = db.execute(sql, Operation(10))
+        assert connection.commands == [sql]
+        assert result.page(2, 1)["rows"] == [[2]]
+    finally:
+        db.close()
+
+
+def test_direct_refcursor_fetch_requires_a_transaction_and_a_bounded_count(direct_params):
+    from redshift_plugin.config import PluginError
+
+    connection = Connection()
+    db = Direct(Config.parse(direct_params), lambda _: connection)
+    try:
+        with pytest.raises(PluginError, match="FETCH FORWARD"):
+            db.execute("FETCH FORWARD 2 FROM c", Operation(10))
+        db.execute("BEGIN", Operation(10))
+        with pytest.raises(PluginError, match="FETCH FORWARD"):
+            db.execute("FETCH ALL FROM c", Operation(10))
+        result = db.execute('FETCH FORWARD 3 FROM "cursor name" /* page 2 */', Operation(10))
+        assert result.rows == [[1], [2], [3]]
+        db.execute("ROLLBACK", Operation(10))
+        assert not db.in_transaction
+    finally:
+        db.close()

@@ -1,30 +1,29 @@
 """Tabularis contract, session ownership and execution caches."""
 
 from collections import OrderedDict
+import hashlib
 import json
 from dataclasses import dataclass, field
 import threading
 import time
 import uuid
-from .backends import backend
+from .backends import TX_END, TX_START, backend, statement
 from .catalog_store import MAX_BYTES as CATALOG_MAX_BYTES, MAX_ENTRIES as CATALOG_MAX_ENTRIES
 from .config import Config, PluginError, cache_retention_minutes
+from .metadata import literal, metadata
 
 
 DEFAULT_CATALOG_MINUTES = 30
 CLEAR_CATALOG_METHOD = "redshift_clear_schema_cache"
 CATALOG_OPEN_WINDOW = 15
+CATALOG_SCOPE_VERSION = 2
 CATALOG_IDENTITY_SQL = "SELECT current_namespace, current_database(), CAST(current_user AS VARCHAR(128)), current_user_id"
 CATALOG_METHODS = frozenset({
     "get_databases", "get_schemas", "get_tables", "get_views", "get_routines",
     "get_columns", "get_view_columns", "get_schema_snapshot", "get_all_columns_batch",
+    "get_foreign_keys", "get_all_foreign_keys_batch", "get_view_definition",
+    "get_routine_parameters", "get_routine_definition", "get_table_ddl",
 })
-
-
-def literal(text):
-    # Keep backslashes outside string literals regardless of server escape settings.
-    pieces = str(text).split("\\")
-    return "(" + " || CHR(92) || ".join("'" + piece.replace("'", "''") + "'" for piece in pieces) + ")"
 
 
 def catalog_identity(entry, operation):
@@ -68,16 +67,18 @@ class Service:
     def release(self, sid):
         with self.lock:
             entry = self.sessions.get(sid)
-            if entry:
-                if not entry.lock.acquire(blocking=False):
-                    raise PluginError("Session is busy; cancel the active request before releasing it")
-                try:
-                    if entry.client:
-                        entry.client.close()
-                    del self.sessions[sid]
-                finally:
-                    entry.lock.release()
+            if entry and not entry.lock.acquire(blocking=False):
+                raise PluginError("Session is busy; cancel the active request before releasing it")
             self.cache = OrderedDict((key, value) for key, value in self.cache.items() if key[2] != sid)
+        if not entry:
+            return None
+        try:
+            if entry.client:
+                entry.client.close()
+        finally:
+            with self.lock:
+                self.sessions.pop(sid, None)
+                entry.lock.release()
         return None
 
     def close(self):
@@ -217,8 +218,6 @@ class Service:
                 self.catalog_bytes = 0
                 self.catalog_generation += 1
             return None
-        if method in ("get_routine_definition", "get_routine_parameters"):
-            raise PluginError("Redshift routine discovery currently lists names and signatures only.")
         if method == "release_session":
             return self.release(params.get("session_id"))
         if method == "get_session_state":
@@ -228,16 +227,22 @@ class Service:
                     return {"in_transaction": False}
                 if entry.lock.locked():
                     raise PluginError("Session is busy")
-                if entry.config.get("mode") == "data_api":
-                    raise PluginError("Method not found: get_session_state", -32601)
-                return {"in_transaction": bool(entry.client and entry.client.in_transaction)}
-        methods = {"test_connection", "ping", "execute_query", "get_databases", "get_schemas",
+                return {"in_transaction": self.in_transaction(entry.client)}
+        methods = {"test_connection", "ping", "execute_query", "execute_query_batch", "get_databases", "get_schemas",
                    "get_tables", "get_views", "get_columns", "get_view_columns", "get_indexes",
                    "get_foreign_keys", "get_schema_snapshot", "get_all_columns_batch",
-                   "get_all_foreign_keys_batch", "get_routines"}
+                   "get_all_foreign_keys_batch", "get_routines", "get_view_definition",
+                   "get_routine_parameters", "get_routine_definition", "get_table_ddl"}
         if method not in methods:
             raise PluginError(f"Method not found: {method}", -32601)
         config = Config.parse(params.get("params"))
+        if method in ("get_routine_parameters", "get_routine_definition") and any(
+            params.get(field) is not None and not isinstance(params[field], str)
+            for field in ("routine_name", "identity_args", "routine_type")
+        ):
+            raise PluginError("Routine identifiers and overload signatures must be text", -32602)
+        if method == "execute_query_batch" and config.get("mode") != "data_api":
+            raise PluginError("Method not found: execute_query_batch in Direct mode", -32601)
         sid = params.get("session_id")
         if sid is not None and (not isinstance(sid, str) or not sid):
             raise PluginError("Invalid session_id", -32602)
@@ -279,7 +284,10 @@ class Service:
                         method,
                         str(params.get("schema") or "public"),
                         str(params.get("table") or params.get("view_name") or ""),
+                        CATALOG_SCOPE_VERSION,
                     )
+                    if method in ("get_routine_parameters", "get_routine_definition"):
+                        scope += (params.get("routine_name"), params.get("identity_args"), params.get("routine_type"))
                     catalog_key = (config.connection_id, fingerprint, *scope)
                     payload = self.lookup_catalog(catalog_key, minutes, operation)
                     if payload is not None:
@@ -331,9 +339,9 @@ class Service:
                 if not result.rows or str(result.rows[0][0]) != "1":
                     raise PluginError("Connection probe returned an unexpected result")
                 return {"success": True} if method == "test_connection" else None
-            if method == "execute_query":
-                return self.execute(entry, owner, params, operation)
-            result = self.metadata(entry, method, params, operation)
+            if method in ("execute_query", "execute_query_batch"):
+                return self.execute(entry, params, operation, batch=method == "execute_query_batch")
+            result = metadata(entry, method, params, operation)
             if catalog_key is not None and generation is not None:
                 operation.check()
                 payload = json.dumps(result, ensure_ascii=False).encode()
@@ -354,20 +362,44 @@ class Service:
                             finally:
                                 self.sessions.pop(owner, None)
 
-    def execute(self, entry, owner, params, operation):
+    @staticmethod
+    def in_transaction(client):
+        return bool(client and (client.in_transaction or getattr(client, "transaction_uncertain", False)))
+
+    def execute(self, entry, params, operation, *, batch=False):
         try:
             page = int(params.get("page") or 1)
-            limit = int(params.get("limit") or 100)
+            default_limit = min(entry.config.get("max_rows"), 10000) if batch else 100
+            limit = int(params.get("limit") or default_limit)
             if page < 1 or not 1 <= limit <= 10000:
                 raise ValueError()
         except (ValueError, TypeError):
             raise PluginError("page must be positive; limit must be 1..10000", -32602) from None
-        query = params.get("query")
-        if not isinstance(query, str):
+        query = params.get("queries" if batch else "query")
+        if batch and (not isinstance(query, list) or not all(isinstance(item, str) for item in query)):
+            raise PluginError("queries must be an array of SQL strings", -32602)
+        if not batch and not isinstance(query, str):
             raise PluginError("query must be a string", -32602)
+        api = entry.config.get("mode") == "data_api"
+        requested = params.get("parameters")
+        options = {}
+        parameter_key = None
+        if requested is not None:
+            if not api or not isinstance(requested, dict) or not all(
+                isinstance(name, str) and name.isascii() and name.replace("_", "a").isalnum()
+                and isinstance(value, str) and value
+                for name, value in requested.items()
+            ):
+                raise PluginError("Data API parameters must map names to nonempty strings", -32602)
+            options["parameters"] = [{"name": name, "value": val} for name, val in sorted(requested.items())]
+            parameter_key = hashlib.sha256(json.dumps(options["parameters"]).encode()).hexdigest()
+        transaction_control = not batch and statement(query) in TX_START | TX_END
+        if api and transaction_control:
+            options["editor_session"] = bool(params.get("session_id"))
         cache_owner = params.get("session_id") or ("connection:" + entry.config.connection_id)
-        key = (entry.config.connection_id, entry.config.fingerprint, cache_owner,
-               query, params.get("schema"))
+        cache_scope = (entry.config.connection_id, entry.config.fingerprint, cache_owner)
+        key = (*cache_scope,
+               tuple(query) if batch else query, params.get("schema"), parameter_key)
         with self.lock:
             cached = self.cache.get(key)
         execution_id = params.get("execution_id")
@@ -375,7 +407,7 @@ class Service:
         repeated_first_page = (
             page == 1 and cached is not None and not execution_id and params.get("new_execution") is not True
         )
-        if repeated_first_page and not cached[1].columns:
+        if repeated_first_page and not batch and not cached[1].columns:
             raise PluginError("The previous statement has no result pages and was not executed again. Open a new SQL tab to run it again.")
         if page > 1 or execution_id or repeated_first_page:
             if not cached:
@@ -390,81 +422,26 @@ class Service:
             # SQL can alter catalog visibility indirectly, even when it fails locally.
             self.invalidate_catalog(entry.config.connection_id)
             try:
-                result = entry.client.execute(query, operation, params.get("schema"))
+                execute = entry.client.execute_batch if batch else entry.client.execute
+                result = execute(query, operation, params.get("schema"), **options)
             finally:
                 self.invalidate_catalog(entry.config.connection_id)
             execution_id = str(uuid.uuid4())
             with self.lock:
-                self.cache[key] = (time.monotonic(), result, execution_id)
+                if transaction_control:
+                    # A boundary has no pages and permits a fresh execution of SQL in the next transaction.
+                    self.cache = OrderedDict((key, value) for key, value in self.cache.items()
+                                             if key[:3] != cache_scope)
+                else:
+                    self.cache[key] = (time.monotonic(), result, execution_id)
                 while len(self.cache) > 8:
                     self.cache.popitem(last=False)
-        response = result.page(page, limit)
-        response["execution_id"] = execution_id
-        if entry.config.get("mode") == "direct" and params.get("session_id"):
-            return {"result": response, "in_transaction": entry.client.in_transaction}
+        if batch:
+            response = [dict(result=item.page(page, limit) if item else None, error=error,
+                             execution_time_ms=duration) for item, error, duration in result]
+        else:
+            response = result.page(page, limit)
+            response["execution_id"] = execution_id
+        if params.get("session_id"):
+            return {"results" if batch else "result": response, "in_transaction": self.in_transaction(entry.client)}
         return response
-
-    def metadata(self, entry, method, params, operation):
-        if method in ("get_indexes", "get_foreign_keys"):
-            return []
-        if method == "get_all_foreign_keys_batch":
-            return {}
-        db = literal(entry.config.get("database"))
-        schema = literal(params.get("schema") or "public")
-        table = literal(params.get("table") or params.get("view_name") or "")
-
-        def rows(sql):
-            execute = getattr(entry.client, "execute_catalog", entry.client.execute)
-            result = execute(sql, operation)
-            if result.truncated:
-                raise PluginError("Metadata exceeds configured result limits; increase max_rows/max_bytes")
-            return result.rows
-
-        def column_info(row):
-            name, data_type, nullable, default_value, comment = row
-            return dict(name=name, data_type=data_type, is_nullable=str(nullable).upper() == "YES",
-                        default_value=default_value, is_pk=False, is_auto_increment=False,
-                        comment=comment)
-
-        if method == "get_databases":
-            return [r[0] for r in rows("SELECT database_name FROM svv_redshift_databases ORDER BY database_name")]
-        if method == "get_schemas":
-            return [r[0] for r in rows(f"SELECT schema_name FROM svv_redshift_schemas WHERE database_name={db} ORDER BY schema_name")]
-        if method == "get_routines":
-            routines = rows(
-                "SELECT function_name, schema_name, function_type, argument_type "
-                "FROM svv_redshift_functions "
-                f"WHERE database_name={db} AND schema_name={schema} "
-                "ORDER BY function_name, function_type, argument_type"
-            )
-            return [
-                dict(name=name, schema=namespace,
-                     routine_type="PROCEDURE" if kind.strip().upper() == "STORED PROCEDURE" else "FUNCTION",
-                     identity_args=arguments or "")
-                for name, namespace, kind, arguments in routines
-            ]
-        if method in ("get_tables", "get_views"):
-            kind = "VIEW" if method == "get_views" else "TABLE"
-            return [dict(name=r[0], schema=r[1], comment=r[2]) for r in rows(
-                f"SELECT table_name,schema_name,remarks FROM svv_redshift_tables WHERE database_name={db} AND schema_name={schema} AND table_type='{kind}' ORDER BY table_name")]
-        if method in ("get_columns", "get_view_columns"):
-            return [column_info(row) for row in rows(
-                f"SELECT column_name,data_type,is_nullable,column_default,remarks FROM svv_redshift_columns WHERE database_name={db} AND schema_name={schema} AND table_name={table} ORDER BY ordinal_position")]
-        catalog = rows(
-            "SELECT t.table_name,c.column_name,c.data_type,c.is_nullable,c.column_default,c.remarks "
-            "FROM svv_redshift_tables t LEFT JOIN svv_redshift_columns c "
-            "ON c.database_name=t.database_name AND c.schema_name=t.schema_name AND c.table_name=t.table_name "
-            f"WHERE t.database_name={db} AND t.schema_name={schema} AND t.table_type='TABLE' "
-            "ORDER BY t.table_name,c.ordinal_position"
-        )
-        columns = {}
-        for table_name, *row in catalog:
-            data = columns.setdefault(table_name, [])
-            if row[0] is not None:
-                data.append(column_info(row))
-        snapshot = columns if method == "get_all_columns_batch" else [
-            dict(name=name, columns=data, foreign_keys=[]) for name, data in columns.items()
-        ]
-        if len(json.dumps(snapshot, ensure_ascii=False).encode()) > entry.config.get("max_bytes"):
-            raise PluginError("Schema snapshot exceeds configured result limits")
-        return snapshot

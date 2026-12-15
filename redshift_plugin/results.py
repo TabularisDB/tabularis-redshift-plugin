@@ -55,10 +55,11 @@ class Result:
     truncated: bool = False
     size: int = 0
 
-    def add(self, row, config):
+    def add(self, row, config, *, limits=None):
         converted = [value(cell) for cell in row]
         size = len(json.dumps(converted, ensure_ascii=False).encode())
-        if len(self.rows) >= config.get("max_rows") or self.size + size > config.get("max_bytes"):
+        max_rows, max_bytes = limits if limits is not None else (config.get("max_rows"), config.get("max_bytes"))
+        if len(self.rows) >= max_rows or self.size + size > max_bytes:
             self.truncated = True
             return False
         self.rows.append(converted)

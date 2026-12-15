@@ -12,6 +12,7 @@ from redshift_connector.utils.oids import RedshiftOID
 from redshift_connector.utils.type_utils import bytea_recv
 from . import aws
 from .config import PluginError
+from .operations import Operation
 from .results import Result, api_value
 
 
@@ -20,6 +21,9 @@ EXPIRED_DATA_API_SESSION = re.compile(
     r"\bsession(?:id| id)?(?: [0-9a-f-]{36})? (?:has expired|is expired)\b",
     re.IGNORECASE,
 )
+TX_START = frozenset({"BEGIN", "START"})
+TX_END = frozenset({"COMMIT", "ROLLBACK", "END", "ABORT"})
+CURSOR_FETCH = re.compile(r'FETCH\s+FORWARD\s+([1-9][0-9]{0,8})\s+FROM\s+(?:"(?:[^"]|"")+"|[a-z_][a-z_0-9$]*)\s*;?', re.I)
 
 
 def statement(sql):
@@ -32,7 +36,7 @@ def statement(sql):
     if kind == "UNKNOWN":
         first = next((token.value.upper() for token in parts[0].flatten()
                       if not token.is_whitespace and token.ttype not in sqlparse.tokens.Comment), "")
-        if first in ("BEGIN", "END", "ABORT", "GRANT", "REVOKE"):
+        if first in {"BEGIN", "END", "ABORT", "GRANT", "REVOKE", "SHOW", "EXPLAIN", "CALL", "START", "FETCH"}:
             kind = first
     return kind
 
@@ -88,10 +92,14 @@ class Direct:
     def execute(self, sql, operation, schema=None, *, fetch_size=1):
         kind = statement(sql)
         # This is a result-streaming restriction, never a read-only security check.
-        allowed = {"SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "ALTER", "DROP",
-                   "TRUNCATE", "COMMIT", "ROLLBACK", "BEGIN", "START", "END", "ABORT", "GRANT", "REVOKE"}
+        allowed = {"SELECT", "SHOW", "EXPLAIN", "CALL", "FETCH", "INSERT", "UPDATE", "DELETE", "CREATE", "ALTER", "DROP",
+                   "TRUNCATE", "COMMIT", "ROLLBACK", "BEGIN", "END", "ABORT", "GRANT", "REVOKE"}
         if kind not in allowed:
             raise PluginError("Direct supports SELECT, DML, DDL and transaction statements; this statement type is not supported")
+        if kind == "FETCH":
+            fetch = CURSOR_FETCH.fullmatch(sqlparse.format(sql, strip_comments=True).strip())
+            if not self.in_transaction or not fetch or int(fetch[1]) > self.config.get("max_rows"):
+                raise PluginError("Use FETCH FORWARD n FROM cursor in a transaction, within max_rows")
         operation.check()
         own_transaction = kind == "SELECT" and not self.in_transaction
         result = Result()
@@ -134,7 +142,19 @@ class Direct:
                         cursor.execute("COMMIT")
                 else:
                     cursor.execute(sql)
-                    result.affected = max(0, cursor.rowcount)
+                    if kind in {"SHOW", "EXPLAIN", "CALL", "FETCH"} and cursor.description:
+                        result.columns = [column[0] for column in cursor.description]
+                        result.types = [str(column[1]) for column in cursor.description]
+                        while not result.truncated:
+                            operation.check()
+                            batch = cursor.fetchmany(CATALOG_FETCH_ROWS)
+                            if not batch:
+                                break
+                            for row in batch:
+                                if not result.add(row, self.config):
+                                    break
+                    else:
+                        result.affected = max(0, cursor.rowcount)
             operation.check()
             return result
         except Exception:
@@ -162,6 +182,8 @@ class DataAPI:
         self.client = client or aws.data_client(config)
         self.session_id = None
         self.in_transaction = False
+        self.transaction_uncertain = False
+        self.last_statement = 0.0
 
     def target(self):
         args = {"Database": self.config.get("database")}
@@ -173,29 +195,71 @@ class DataAPI:
             args["DbUser"] = self.config.get("username")
         return args
 
-    def execute(self, sql, operation, schema=None):
+    def execute(self, sql, operation, schema=None, *, parameters=None, editor_session=False):
         kind = statement(sql)
-        first = next((token.value.upper() for token in sqlparse.parse(sql)[0].flatten()
-                      if not token.is_whitespace and token.ttype not in sqlparse.tokens.Comment), "")
-        if kind in ("BEGIN", "START", "COMMIT", "ROLLBACK") or first in ("END", "ABORT", "BEGIN", "START", "COMMIT", "ROLLBACK"):
-            raise PluginError("Data API editor transactions are not supported; use autocommit statements")
-        if schema:
+        control = kind in TX_START | TX_END
+        if control and not editor_session:
+            raise PluginError("Data API transactions require a retained SQL editor session")
+        # ROLLBACK TO is not a transaction boundary and Redshift has no savepoints.
+        if control and not re.fullmatch(
+            r"(?i)(?:BEGIN(?:\s+(?:WORK|TRANSACTION))?|START\s+TRANSACTION|"
+            r"(?:COMMIT|END|ROLLBACK|ABORT)(?:\s+(?:WORK|TRANSACTION))?)",
+            sqlparse.format(sql, strip_comments=True).strip().rstrip(";").strip(),
+        ):
+            raise PluginError("Unsupported Data API transaction command")
+        if self.transaction_uncertain and kind not in {"ROLLBACK", "ABORT"}:
+            raise PluginError("Data API transaction outcome is uncertain; roll back or close this SQL tab")
+        if self.in_transaction and kind not in TX_START | TX_END | {"SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "EXPLAIN", "SHOW"}:
+            raise PluginError("This SQL command is unavailable inside an explicit Data API transaction")
+        if kind in TX_START and self.in_transaction:
+            raise PluginError("A Data API transaction is already open")
+        if kind in TX_END and not (self.session_id and (self.in_transaction or self.transaction_uncertain)):
+            raise PluginError("No Data API transaction is open in this tab")
+        if schema and kind not in TX_END:
             # SET and the statement must share the API session, without a batch SQL splitter.
             self._execute("SET search_path TO " + identifier(schema), operation)
-        return self._execute(sql, operation)
+        if control:
+            self.transaction_uncertain = True
+        result = self._execute("BEGIN" if kind == "START" else sql, operation, parameters=parameters)
+        if control:
+            if kind in TX_START and not self.session_id:
+                raise PluginError("Data API did not return a session for the transaction; close this SQL tab")
+            self.in_transaction = kind in TX_START
+            self.transaction_uncertain = False
+        return result
 
-    def _execute(self, sql, operation):
+    def execute_batch(self, queries, operation, schema=None, *, parameters=None):
+        if self.in_transaction or self.transaction_uncertain:
+            raise PluginError("Run batch statements individually while a Data API transaction is open")
+        if not 1 <= len(queries) <= 40:
+            raise PluginError("A Data API batch must contain 1 to 40 statements", -32602)
+        if any(statement(sql) in TX_START | TX_END | {"TRUNCATE"} for sql in queries):
+            raise PluginError("A Data API batch owns its transaction; run transaction controls and TRUNCATE separately")
+        if schema:
+            self._execute("SET search_path TO " + identifier(schema), operation)
+        return self._execute(queries, operation, parameters=parameters)
+
+    def _execute(self, sql, operation, *, parameters=None):
         operation.check()
         # A session already binds the database, target and DB authentication.
         destination = {"SessionId": self.session_id} if self.session_id else self.target()
-        args = dict(destination, Sql=sql, ClientToken=str(uuid.uuid4()), SessionKeepAliveSeconds=60)
+        batch = isinstance(sql, list)
+        args = dict(destination, ClientToken=str(uuid.uuid4()), SessionKeepAliveSeconds=60)
+        if parameters:
+            args["Parameters"] = parameters
+        if batch:
+            args.update(Sqls=sql, ExecutionMode="TRANSACTION")
+        else:
+            args["Sql"] = sql
         # Botocore retries this same request and ClientToken with standard jitter/backoff.
         try:
-            response = self.client.execute_statement(**args)
+            submit = self.client.batch_execute_statement if batch else self.client.execute_statement
+            response = submit(**args)
         except ClientError as error:
             details = error.response.get("Error", {})
             if (self.session_id and details.get("Code") == "ValidationException"
                     and EXPIRED_DATA_API_SESSION.search(details.get("Message", ""))):
+                self.in_transaction = self.transaction_uncertain = False
                 raise PluginError(
                     "The Redshift Data API session expired. This statement was not submitted. "
                     "Open a new SQL tab to start a new session."
@@ -203,6 +267,7 @@ class DataAPI:
             raise
         statement_id = response["Id"]
         self.session_id = response.get("SessionId", self.session_id)
+        self.last_statement = time.monotonic()
         finished = False
 
         def cancel():
@@ -221,35 +286,32 @@ class DataAPI:
                 state = status["Status"]
                 if state in ("FAILED", "ABORTED"):
                     finished = True
+                    if batch:
+                        return [(None, f"Data API batch {state.lower()}; statement ID {statement_id}. "
+                                       "The batch did not complete successfully.", None) for _ in sql]
                     raise PluginError(f"Data API SQL {state.lower()}; statement ID {statement_id}. Inspect Redshift query history for details.")
                 if state == "FINISHED":
                     finished = True
+                    self.last_statement = time.monotonic()
                     break
                 if state not in ("SUBMITTED", "PICKED", "STARTED"):
                     raise PluginError("Unexpected Data API statement status; outcome uncertain")
                 operation.event.wait(random.uniform(delay / 2, delay))
                 delay = min(2, delay * 1.7)
-            result = Result(affected=max(0, status.get("ResultRows", 0)))
-            if not status.get("HasResultSet"):
-                return result
-            result.affected = 0
-            token = None
-            while True:
-                operation.check()
-                page_args = {"Id": statement_id}
-                if token:
-                    page_args["NextToken"] = token
-                page = self.client.get_statement_result(**page_args)
-                if not result.columns:
-                    result.columns = [c.get("label") or c.get("name", "") for c in page["ColumnMetadata"]]
-                    result.types = [c.get("typeName", "unknown") for c in page["ColumnMetadata"]]
-                for row in page.get("Records", []):
-                    if not result.add([api_value(cell, result.types[i]) for i, cell in enumerate(row)], self.config):
-                        break
-                token = page.get("NextToken")
-                if result.truncated or not token:
-                    break
-            return result
+            if not batch:
+                return self._result(statement_id, status, operation)
+            substatements = status.get("SubStatements", [])
+            if len(substatements) != len(sql):
+                raise PluginError("Data API batch finished but returned unexpected statement metadata")
+            remaining_rows, remaining_bytes = self.config.get("max_rows"), self.config.get("max_bytes")
+            results = []
+            for sub in substatements:
+                result = self._result(sub["Id"], sub, operation, limits=(remaining_rows, remaining_bytes))
+                remaining_rows -= len(result.rows)
+                remaining_bytes -= result.size
+                duration = sub.get("Duration", -1)
+                results.append((result, None, duration / 1_000_000 if duration >= 0 else None))
+            return results
         except Exception:
             if not finished:
                 cancel()
@@ -259,9 +321,39 @@ class DataAPI:
             with operation.lock:
                 operation.callback = None
 
+    def _result(self, statement_id, status, operation, *, limits=None):
+        result = Result(affected=max(0, status.get("ResultRows", 0)))
+        if not status.get("HasResultSet"):
+            return result
+        result.affected = 0
+        token = None
+        while True:
+            operation.check()
+            page_args = {"Id": statement_id}
+            if token:
+                page_args["NextToken"] = token
+            page = self.client.get_statement_result(**page_args)
+            if not result.columns:
+                result.columns = [c.get("label") or c.get("name", "") for c in page["ColumnMetadata"]]
+                result.types = [c.get("typeName", "unknown") for c in page["ColumnMetadata"]]
+            for row in page.get("Records", []):
+                if not result.add([api_value(cell, result.types[i]) for i, cell in enumerate(row)],
+                                  self.config, limits=limits):
+                    break
+            token = page.get("NextToken")
+            if result.truncated or not token:
+                return result
+
     def close(self):
+        if (self.session_id and (self.in_transaction or self.transaction_uncertain)
+                and time.monotonic() - self.last_statement < 60):
+            try:
+                self._execute("ROLLBACK", Operation(5))
+            except Exception:
+                pass  # An unreachable session only has its bounded server keepalive.
         # Data API has no close-session operation; server expiry is bounded to 60 seconds.
         self.session_id = None
+        self.in_transaction = self.transaction_uncertain = False
         self.client.close()
 
 

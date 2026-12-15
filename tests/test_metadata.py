@@ -19,13 +19,15 @@ class Catalog:
     def close(self): pass
     def execute(self,sql,operation,schema=None):
         if 'svv_redshift_databases' in sql: return Result(rows=[['dev']])
-        if 'svv_redshift_schemas' in sql: return Result(rows=[['public']])
-        if 'LEFT JOIN svv_redshift_columns' in sql:
+        if 'svv_all_schemas' in sql: return Result(rows=[['public']])
+        if 'LEFT JOIN svv_all_columns' in sql:
             return Result(rows=[
-                ['orders', 'amount', 'numeric', 'YES', None, 'Exact decimal'],
-                ['restricted', None, None, None, None, None],
+                ['orders', 'TABLE', 'amount', 'numeric', 'YES', None, 'Exact decimal'],
+                ['restricted', 'TABLE', None, None, None, None, None],
             ])
-        if 'svv_redshift_tables' in sql: return Result(rows=[['orders','public','Fixture']])
+        if sql.startswith('SHOW CONSTRAINTS'):
+            return Result()
+        if 'svv_all_tables' in sql: return Result(rows=[['orders','public','Fixture']])
         if 'svv_redshift_functions' in sql:
             assert "database_name=('dev')" in sql and "schema_name=('public')" in sql
             return Result(rows=[
@@ -33,7 +35,7 @@ class Catalog:
                 ["total", "public", "REGULAR FUNCTION", "integer"],
                 ["total", "public", "REGULAR FUNCTION", "numeric"],
             ])
-        if 'svv_redshift_columns' in sql:
+        if 'svv_all_columns' in sql:
             assert "table_name=('orders')" in sql
             return Result(rows=[['amount','numeric','YES',None,'Exact decimal']])
         raise AssertionError('Unexpected metadata SQL')
@@ -226,7 +228,7 @@ def test_ssm_catalog_reuses_metadata_after_port_change_and_isolates_identity(dir
                 if not reachable:
                     raise PluginError("Fixture target is unreachable")
                 return Result(rows=[identity.copy()])
-            if "svv_redshift_schemas" in sql:
+            if "svv_all_schemas" in sql:
                 catalog_reads.append(port)
                 return Result(rows=[[f"schema_{len(catalog_reads)}"]])
             return super().execute(sql, operation, schema)
@@ -306,7 +308,7 @@ def test_ssm_open_verification_serves_warm_catalog_without_a_new_login(direct_pa
                 assert logins[-2:] == [52600, 52601]
         finally:
             service.close()
-    assert len([sql for sql in queries if "svv_redshift_schemas" in sql]) == 1
+    assert len([sql for sql in queries if "svv_all_schemas" in sql]) == 1
 
 
 @pytest.mark.parametrize("fixture_name", ["direct_params", "api_params"])
@@ -323,7 +325,7 @@ def test_catalog_survives_plugin_restart_with_verified_identity(request, fixture
             if sql == CATALOG_IDENTITY_SQL:
                 probes.append(self.config.get("port"))
                 return Result(rows=[identity.copy()])
-            if "svv_redshift_schemas" in sql:
+            if "svv_all_schemas" in sql:
                 reads.append(sql)
                 return Result(rows=[[f"schema_{len(reads)}"]])
             if sql == "SELECT 1":
@@ -458,5 +460,68 @@ def test_catalog_cache_reopen_isolation_expiry_and_sql_invalidation(direct_param
         now[0] += 82801
         schemas(override)
         assert len(executed) == 13
+    finally:
+        service.close()
+
+
+@pytest.mark.parametrize("fixture_name", ["direct_params", "api_params"])
+def test_extended_explorer_metadata(request, fixture_name):
+    params = request.getfixturevalue(fixture_name)
+
+    class ExtendedCatalog(Catalog):
+        def execute(self, sql, operation, schema=None):
+            if sql.startswith("SHOW VIEW"):
+                assert sql == 'SHOW VIEW "public"."daily""summary"'
+                return Result(rows=[["CREATE VIEW daily AS SELECT 1"]])
+            if sql.startswith("SHOW EXTERNAL TABLE"):
+                assert sql == 'SHOW EXTERNAL TABLE "spectrum"."events"'
+                return Result(rows=[["CREATE EXTERNAL TABLE events ... PARTITIONED BY (ds DATE)"]])
+            if sql.startswith("SHOW CONSTRAINTS PRIMARY"):
+                assert sql.endswith('"dev"."public"."orders"')
+                return Result(rows=[["dev", "public", "orders", "orders_pk", "amount", 1]])
+            if sql.startswith("SHOW CONSTRAINTS FOREIGN"):
+                assert sql.endswith('"dev"."public"."orders"')
+                return Result(rows=[
+                    ["dev", "public", "parent", "b", "dev", "public", "orders", "parent_b", 2, "orders_fk", "p", None, None, None],
+                    ["dev", "public", "parent", "a", "dev", "public", "orders", "parent_a", 1, "orders_fk", "p", None, None, None],
+                    ["other", "public", "parent", "a", "dev", "public", "orders", "hidden", 1, "other_fk", "p", None, None, None],
+                ])
+            if sql.startswith("SELECT table_type"):
+                return Result(rows=[["EXTERNAL TABLE" if "('spectrum')" in sql else "TABLE"]])
+            if "svv_all_columns" in sql and "('spectrum')" in sql:
+                return Result(rows=[["payload", "varchar", "yes", None, None]])
+            if sql.startswith("SHOW PARAMETERS"):
+                assert sql == 'SHOW PARAMETERS OF FUNCTION "dev"."public"."total"(numeric)'
+                return Result(rows=[["dev", "public", "total", "amount", 1, "IN", "numeric"]])
+            if sql.startswith("SHOW PROCEDURE"):
+                assert sql == 'SHOW PROCEDURE "public"."refresh"()'
+                return Result(rows=[["CREATE PROCEDURE refresh() ..."]])
+            if "pg_get_functiondef" in sql:
+                return Result(rows=[[sql.split("=")[-1]]])
+            return super().execute(sql, operation, schema)
+
+    service = Service(ExtendedCatalog)
+
+    def call(method, schema="public", **options):
+        return service.handle(method, dict(params=params, schema=schema, **options), Operation(10))
+
+    try:
+        assert call("get_view_definition", view_name='daily"summary').startswith("CREATE VIEW")
+        assert call("get_columns", "spectrum", table="events")[0]["is_pk"] is False
+        assert call("get_foreign_keys", "spectrum", table="events") == []
+        assert "PARTITIONED BY" in call("get_table_ddl", "spectrum", table="events")
+        assert call("get_columns", table="orders")[0]["is_pk"] is True
+        keys = call("get_foreign_keys", table="orders")
+        assert [(key["column_name"], key["seq_in_fk"]) for key in keys] == [("parent_a", 1), ("parent_b", 2)]
+        assert call("get_routine_parameters", routine_name="total", identity_args="numeric") == [
+            dict(name="amount", ordinal_position=1, mode="IN", data_type="numeric"),
+        ]
+        definition = "get_routine_definition"
+        assert call(definition, routine_name="refresh", identity_args="",
+                    routine_type="PROCEDURE").startswith("CREATE PROCEDURE")
+        assert call(definition, routine_name="total", identity_args="numeric") == "('numeric')"
+        assert call(definition, routine_name="total", identity_args="integer") == "('integer')"
+        with pytest.raises(PluginError, match="overload"):
+            call(definition, routine_name="total")
     finally:
         service.close()

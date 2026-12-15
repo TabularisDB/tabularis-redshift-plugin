@@ -110,12 +110,34 @@ explicitly authorized disposable schema; this script never runs them.
    and avoid running editor SQL on the connection between the two checks.
 3. Look at Query History from an independent Redshift session or the AWS
    console. The identity SELECT against `current_namespace` may appear for
-   each metadata request. The corresponding `SVV_REDSHIFT_*` reads for
+   each metadata request. The corresponding `SVV_*` reads for
    previously visited objects should appear on the first opening only.
 4. Set the connection's cache retention to 0 and repeat the explorer actions
    after reconnecting. The catalog queries should run again. On a second
    authorized test target, verify that changing the destination of the same
    saved connection displays that target's own catalog.
+
+## Extended Explorer and editor acceptance
+
+1. On a designated warehouse, expand a registered Spectrum schema and a local
+   schema. Compare an external table and its column types with
+   `SHOW EXTERNAL TABLE schema_name.table_name`. Open a visible view definition
+   and two overloads of an existing routine. Compare the parameters and
+   definition for each signature.
+2. Compare the column primary-key flags and foreign-key column order for an
+   existing composite key with `SHOW CONSTRAINTS` under the same DB identity.
+3. In Direct, run `SHOW search_path` and `EXPLAIN SELECT 1` individually and
+   check the grids. On an authorized test schema, call a known read-only
+   fixture procedure that returns an OUT value. For a refcursor fixture, run
+   BEGIN, CALL, a bounded FETCH and ROLLBACK individually in the same tab.
+4. In Data API, run `SELECT CAST(:amount AS DECIMAL(18,2))` and enter `12.34`
+   in the editor prompt. Run a read-only two-SELECT script with Run All, check
+   both result tabs, then change page in one result. Confirm Redshift Query
+   History records one execution per original statement.
+5. In one Data API tab, run BEGIN, SELECT and ROLLBACK individually. Repeat with
+   COMMIT. Check the transaction indicator, then verify a second tab remains
+   independent. Only use an authorized disposable schema for a batch that
+   writes data. A failure in its second statement should roll back the first.
 
 ## Recording a result
 

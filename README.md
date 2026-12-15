@@ -188,11 +188,11 @@ opt-in test recipes and permission context, see [live testing](docs/LIVE-TESTING
 | Feature | Direct SQL | Data API |
 | --- | --- | --- |
 | Connection test and catalog discovery | Yes | Yes |
-| SQL editor | SELECT, supported DML and DDL, transactions | One SQL statement per request, autocommit |
+| SQL editor | SELECT, SHOW, EXPLAIN, CALL, supported DML and DDL | Single statements and transactional batches |
 | Results and paging | Bounded retained results | Bounded retained results backed by Data API page tokens |
 | Query cancellation | Redshift `CANCEL` via a separate connection | `CancelStatement` |
-| Editor sessions | Retained connection with transaction state | Data API session reuse with a 60-second server keepalive |
-| Routine discovery | Visible names and signatures | Visible names and signatures |
+| Editor sessions | Retained connection with transaction state | Explicit transactions and a 60-second server keepalive |
+| Explorer | Visible objects, Spectrum, definitions, routine details and keys | Same catalog operations |
 | Autocomplete and AI/MCP | Standard Tabularis metadata | Standard Tabularis metadata |
 
 - **Results.** Defaults retain up to **10,000 rows** and **8 MiB** per result.
@@ -205,13 +205,39 @@ opt-in test recipes and permission context, see [live testing](docs/LIVE-TESTING
   Tabularis 0.36.0. Open a new SQL tab to rerun identical SQL while its prior
   result is retained. Open a new tab after changing the connection identity,
   destination or mode, or when an existing Data API session expires.
-- **Scope.** Catalogs cover local and datashare objects visible to the database
-  identity. External Spectrum catalogs, view source definitions and reliable
-  key metadata are outside current coverage. Grid editing, guided DDL, routine
-  management, dumps and Visual EXPLAIN are also outside this release.
+- **Explorer.** Spectrum schemas registered in the connected database expose
+  their visible tables and columns. Qualify Spectrum tables as `schema.table`
+  in editor SQL. The plugin retrieves visible table and view definitions,
+  procedure and compatible SQL function definitions, and routine parameters.
+  Primary and foreign keys use Redshift's constraint metadata. Keys are
+  informational in Redshift, and the Explorer cannot represent cross-database
+  foreign keys. Uncached schema snapshots can make additional requests per
+  local table to retrieve keys. Separate Glue catalog browsing, grid editing,
+  guided DDL, routine management, dumps and Visual EXPLAIN remain outside scope.
 - **Direct SQL limits.** SELECT uses a bounded cursor fetch. Redshift materializes
   cursor results on the leader node, so large server results still consume warehouse
-  resources. Direct editor statements such as `SHOW`, `EXPLAIN` and `CALL` are unsupported.
+  resources. `SHOW`, `EXPLAIN` and `CALL` display rows in the grid when Redshift
+  returns a row set. The Direct SDK buffers those result sets before the plugin
+  applies its retention caps. For procedures that return a refcursor, use
+  `BEGIN`, `CALL`, `FETCH FORWARD n FROM cursor_name`, then `COMMIT` in the
+  same editor tab, running each statement individually. Keep `n` within the row
+  limit. A repeated identical fetch can reuse the retained page in Tabularis
+  0.36.0. Use a distinct SQL comment for each intentional advance.
+- **Data API editor.** Run `BEGIN`, the SQL statements, then `COMMIT` or
+  `ROLLBACK` individually in the same SQL tab. Run All can use a native atomic
+  batch of up to 40 statements. Tabularis 0.36.0 pages Run All from the batch
+  snapshot it requested. With a normal page size, the snapshot contains up to
+  1,000 rows per statement or the page size if larger, within the plugin's
+  shared batch budget. A batch supplies its own transaction and rejects
+  explicit transaction controls and `TRUNCATE`. Explicit editor transactions
+  accept SELECT, supported DML, SHOW and EXPLAIN. Closing a tab with an open
+  transaction attempts a rollback. A transaction boundary discards prior
+  result pages from that session.
+- **Parameters.** In Tabularis, try `SELECT CAST(:amount AS DECIMAL(18,2))` to
+  open the editor's parameter dialog. Tabularis 0.36.0 resolves editor values
+  before calling the driver. API consumers of the plugin RPC can also pass a
+  `parameters` object mapping names to nonempty strings for native Data API
+  binding. Use SQL `NULL` and `''` literals where those values are required.
 
 See the [verification matrix](docs/TEST-MATRIX.md) for the tested combinations
 and remaining checks.
