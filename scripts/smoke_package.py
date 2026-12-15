@@ -12,8 +12,9 @@ from threading import Thread
 import zipfile
 
 
-def smoke(stage, standalone=None, release_tag=None):
+def smoke(stage, standalone=None, release_tag=None, interpreters=None):
     stage = Path(stage).resolve()
+    interpreters = interpreters or {f'cp{sys.version_info.major}{sys.version_info.minor}': sys.executable}
     with tempfile.TemporaryDirectory() as work:
         installed = Path(work) / 'installed'
         if stage.suffix == '.zip':
@@ -35,10 +36,8 @@ def smoke(stage, standalone=None, release_tag=None):
         assert entry.name == 'plugin.py' and entry.is_file()
         modules = [extension['module'] for extension in manifest['ui_extensions']]
         assert 'ui/dist/cache-action.js' in modules
-        for path in (*modules, 'LICENSE', '_vendor/redshift_connector/files/redshift-ca-bundle.crt'):
+        for path in (*modules, 'LICENSE'):
             assert (installed / path).is_file()
-        assert list((installed / '_vendor/botocore/data/redshift-data').glob('*/service-2.json*'))
-        assert list((installed / '_vendor/lxml').glob('etree.*.pyd' if os.name == 'nt' else 'etree.*.so'))
         assert not list(installed.rglob('*.pyc'))
         assert not list(installed.rglob('*.exe'))
         env = {'PATH': '/usr/bin:/bin', 'HOME': work, 'AWS_EC2_METADATA_DISABLED': 'true', 'LANG': 'en_US.UTF-8'}
@@ -47,9 +46,22 @@ def smoke(stage, standalone=None, release_tag=None):
             env.update(SYSTEMROOT=str(system_root), PATH=str(system_root / 'System32'),
                        USERPROFILE=work, LOCALAPPDATA=str(Path(work) / 'AppData' / 'Local'),
                        APPDATA=str(Path(work) / 'AppData' / 'Roaming'), TEMP=work, TMP=work)
-        # Ignore system and virtual environment site-packages so only the bundle supplies dependencies.
-        smoke_protocol([sys.executable, '-S', str(entry)], work, env)
-    print('Installed plugin: initialize, fail-closed validation, optional methods and shutdown passed')
+        for abi, interpreter in interpreters.items():
+            vendor = installed / '_vendor' / abi
+            if abi == 'cp313' and (installed / '_vendor' / 'botocore').is_dir():
+                vendor = installed / '_vendor'
+            common = installed / '_vendor' / 'common'
+            assert any((path / 'redshift_connector/files/redshift-ca-bundle.crt').is_file() for path in (vendor, common))
+            assert any(list((path / 'botocore/data/redshift-data').glob('*/service-2.json*')) for path in (vendor, common))
+            # Import an ABI-specific extension as well as running the stdio contract.
+            subprocess.run(
+                [interpreter, '-S', '-c', 'import sys; sys.path[:0] = sys.argv[1:]; from lxml import etree',
+                 str(vendor), str(common)],
+                cwd=work, env=env, timeout=20, check=True,
+            )
+            # Ignore installed site-packages so only the archive supplies dependencies.
+            smoke_protocol([interpreter, '-S', str(entry)], work, env)
+            print(f'Installed plugin ({abi}): native import and stdio smoke passed')
 
 
 def smoke_protocol(command, work, env):

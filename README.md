@@ -3,7 +3,7 @@
 [![GitHub release](https://img.shields.io/github/v/release/TabularisDB/tabularis-redshift-plugin?label=Release)](https://github.com/TabularisDB/tabularis-redshift-plugin/releases/latest)
 [![CI](https://github.com/TabularisDB/tabularis-redshift-plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/TabularisDB/tabularis-redshift-plugin/actions/workflows/ci.yml)
 [![Tabularis 0.36.0+](https://img.shields.io/badge/Tabularis-0.36.0%2B-8C4FFF)](https://tabularis.dev/)
-[![Python 3.13](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)](https://www.python.org/downloads/)
+[![Python 3.11 through 3.15](https://img.shields.io/badge/Python-3.11--3.15-3776AB?logo=python&logoColor=white)](https://www.python.org/downloads/)
 [![Apache 2.0 license](https://img.shields.io/badge/License-Apache%202.0-blue)](LICENSE)
 
 Browse Amazon Redshift and run queries in Tabularis. Choose **Direct SQL** or
@@ -24,9 +24,10 @@ Boto3, and its plugin ID is `amazon-redshift`.
 
 ## Installation
 
-Install **Tabularis 0.36.0 or later** and **CPython 3.13** matching the archive's
-architecture. The ZIP already includes the AWS connector and dependencies, so
-there is no separate `pip install` step.
+Install **Tabularis 0.36.0 or later** and standard **CPython 3.11 through 3.15**
+matching the archive's architecture. The ZIP includes the AWS connector and
+the dependencies for all five Python versions. The published v0.1.1 archive
+requires CPython 3.13.
 
 ### From the Tabularium registry
 
@@ -42,7 +43,7 @@ the driver is unavailable in your catalog.
    into the platform's driver folder. For upgrades, move the old driver folder
    outside the plugins directory before extracting.
 3. Reopen Tabularis. If it finds a different Python version, open the settings
-   for the Amazon Redshift plugin and select the absolute path to CPython 3.13.
+   for the Amazon Redshift plugin and select the full path to a supported CPython.
 4. Create an **Amazon Redshift** connection, choose a mode and run **Test Connection**.
 
 | Platform | ZIP suffix | Driver folder |
@@ -56,6 +57,12 @@ the driver is unavailable in your catalog.
 On Linux, if `XDG_DATA_HOME` is set, use `$XDG_DATA_HOME/tabularis/plugins/drivers/amazon-redshift/`.
 On Windows, paste the folder path into File Explorer. Use **x64 Python** for
 the Windows x64 archive, including on an ARM Windows VM running x64 software.
+
+If Tabularis reports **Plugin process channel closed** with version 0.1.1,
+check the Python executable selected in **Settings → Plugins → Amazon Redshift
+→ Interpreter path**. On Windows, run `py -0p` in PowerShell to find the full
+path to CPython 3.13 x64. On macOS, use `command -v python3.13` in Terminal to
+find the executable for your Mac's architecture.
 
 The driver folder must directly contain `.tabularium`, `plugin.py`, `redshift_plugin/`,
 `_vendor/` and `ui/dist/index.js`. Keep the entire bundle together. The release
@@ -71,19 +78,19 @@ the archive you downloaded.
 On macOS, use `shasum`.
 
 ```sh
-shasum -a 256 -c amazon-redshift-0.1.1-darwin-arm64.zip.sha256
+shasum -a 256 -c amazon-redshift-0.1.2-darwin-arm64.zip.sha256
 ```
 
 On Linux, use `sha256sum`.
 
 ```sh
-sha256sum -c amazon-redshift-0.1.1-linux-x64.zip.sha256
+sha256sum -c amazon-redshift-0.1.2-linux-x64.zip.sha256
 ```
 
 In Windows PowerShell, compare the computed hash with the checksum file.
 
 ```powershell
-$archive = 'amazon-redshift-0.1.1-win-x64.zip'
+$archive = 'amazon-redshift-0.1.2-win-x64.zip'
 $expected = (Get-Content "${archive}.sha256" -Raw).Trim().Split()[0]
 (Get-FileHash $archive -Algorithm SHA256).Hash -eq $expected
 ```
@@ -244,15 +251,16 @@ and remaining checks.
 
 ## Development and verification
 
-Use Python 3.13, Node.js 22, npm and uv.
+Use CPython 3.11 through 3.15, Node.js 22, npm and uv 0.13.15 or later.
 
 ```sh
-uv sync --locked
+uv python install 3.11 3.12 3.13 3.14 3.15
+uv sync --locked --python 3.13
 (cd ui && npm ci)
 uv run --locked pytest -q
 (cd ui && npm test && npm run typecheck)
-uv run --locked python scripts/build.py
-uv run --locked python scripts/smoke_package.py dist/amazon-redshift-0.1.1-darwin-arm64.zip --manifest dist/default.tabularium
+uv run --locked --python 3.13 python scripts/build.py
+uv run --locked python scripts/smoke_package.py dist/amazon-redshift-0.1.2-darwin-arm64.zip --manifest dist/default.tabularium
 ```
 
 Match the smoke-test filename to the archive built for your platform. The
@@ -262,6 +270,10 @@ connection.
 
 The packaging workflow builds all five platform archives, checks stdio startup
 for each and uploads the ZIPs, checksums and standalone manifest as CI artifacts.
+On GitHub Releases, attach the standalone manifest as `default.tabularium`
+with the display label `.tabularium`. When creating the release with GitHub CLI,
+pass `dist/default.tabularium#.tabularium` as the manifest asset.
+
 See the [architecture decision](docs/ADR-001.md), [host integration notes](docs/HOST-INTEGRATION.md),
 [development status](docs/STATUS.md) and [Tabularis publishing guide](https://tabularis.dev/wiki/plugin-development).
 

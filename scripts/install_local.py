@@ -36,8 +36,14 @@ def install(archive, destination):
         for required in (manifest['executable'], 'ui/dist/index.js', license_file):
             if not (stage / required).is_file():
                 raise RuntimeError('Incomplete plugin archive')
-        if manifest['executable'] == 'plugin.py' and not (stage / '_vendor/botocore').is_dir():
-            raise RuntimeError('Missing packaged Python dependencies')
+        if manifest['executable'] == 'plugin.py':
+            vendor = stage / '_vendor'
+            legacy = (vendor / 'botocore').is_dir()
+            packaged = (vendor / 'common' / 'botocore').is_dir() and all(
+                (vendor / abi / 'lxml').is_dir() for abi in ('cp311', 'cp312', 'cp313', 'cp314', 'cp315')
+            )
+            if not (legacy or packaged):
+                raise RuntimeError('Missing packaged Python dependencies')
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(stage, destination)
         for path in stage.rglob('*'):

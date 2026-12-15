@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.2
+
+- Package locked dependencies for standard CPython 3.11 through 3.15 in each
+  platform archive. The driver uses an interpreter installed on the machine.
+- Share identical package directories across Python versions to reduce archive size.
+- Report incompatible interpreters through JSON-RPC so Tabularis can show an
+  actionable message instead of reporting a closed process channel.
+
 ## 0.1.1
 
 - Add **Clear schema cache** to the sidebar for the active saved Redshift
