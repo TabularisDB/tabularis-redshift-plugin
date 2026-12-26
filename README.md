@@ -245,6 +245,13 @@ opt-in test recipes and permission context, see [live testing](docs/LIVE-TESTING
   before calling the driver. API consumers of the plugin RPC can also pass a
   `parameters` object mapping names to nonempty strings for native Data API
   binding. Use SQL `NULL` and `''` literals where those values are required.
+- **Server sessions.** Inspect active and idle sessions via `sys_session_history`
+  and `sys_query_history`, cancel running queries with `PG_CANCEL_BACKEND`,
+  terminate sessions with `PG_TERMINATE_BACKEND`, and view lock-wait chains via
+  `pg_locks`. Regular users see only their own rows in Redshift system views;
+  viewing other users' sessions requires `sys:monitor` or superuser, cancelling
+  other users' queries requires `sys:operator` or superuser, and terminating
+  another user's session requires a superuser.
 
 See the [verification matrix](docs/TEST-MATRIX.md) for the tested combinations
 and remaining checks.
