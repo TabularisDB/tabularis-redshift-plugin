@@ -32,6 +32,9 @@
     "table_copy": false,
     "explain": false,
     "supports_ssl": false,
+    "server_sessions": true,
+    "server_session_cancel": true,
+    "server_session_blocking_chains": true,
     "sql_dialect": "postgres",
     "connection_string_example": "redshift://warehouse.example.com:5439/dev"
   },

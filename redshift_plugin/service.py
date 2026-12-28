@@ -11,6 +11,13 @@ from .backends import TX_END, TX_START, backend, statement
 from .catalog_store import MAX_BYTES as CATALOG_MAX_BYTES, MAX_ENTRIES as CATALOG_MAX_ENTRIES
 from .config import Config, PluginError, cache_retention_minutes
 from .metadata import literal, metadata
+from .sessions import (
+    cancel_server_session,
+    list_server_session_waits,
+    list_server_sessions,
+    parse_session_pid,
+    terminate_server_session,
+)
 
 
 DEFAULT_CATALOG_MINUTES = 30
@@ -232,9 +239,14 @@ class Service:
                    "get_tables", "get_views", "get_columns", "get_view_columns", "get_indexes",
                    "get_foreign_keys", "get_schema_snapshot", "get_all_columns_batch",
                    "get_all_foreign_keys_batch", "get_routines", "get_view_definition",
-                   "get_routine_parameters", "get_routine_definition", "get_table_ddl"}
+                   "get_routine_parameters", "get_routine_definition", "get_table_ddl",
+                   "list_server_sessions", "cancel_server_session", "terminate_server_session",
+                   "list_server_session_waits"}
         if method not in methods:
             raise PluginError(f"Method not found: {method}", -32601)
+        target_pid = None
+        if method in ("cancel_server_session", "terminate_server_session"):
+            target_pid = parse_session_pid(params.get("session_id"))
         config = Config.parse(params.get("params"))
         if method in ("get_routine_parameters", "get_routine_definition") and any(
             params.get(field) is not None and not isinstance(params[field], str)
@@ -243,9 +255,12 @@ class Service:
             raise PluginError("Routine identifiers and overload signatures must be text", -32602)
         if method == "execute_query_batch" and config.get("mode") != "data_api":
             raise PluginError("Method not found: execute_query_batch in Direct mode", -32601)
-        sid = params.get("session_id")
-        if sid is not None and (not isinstance(sid, str) or not sid):
-            raise PluginError("Invalid session_id", -32602)
+        if method in ("list_server_sessions", "cancel_server_session", "terminate_server_session", "list_server_session_waits"):
+            sid = None
+        else:
+            sid = params.get("session_id")
+            if sid is not None and (not isinstance(sid, str) or not sid):
+                raise PluginError("Invalid session_id", -32602)
         catalog_key = None
         generation = None
         minutes = 0
@@ -341,6 +356,15 @@ class Service:
                 return {"success": True} if method == "test_connection" else None
             if method in ("execute_query", "execute_query_batch"):
                 return self.execute(entry, params, operation, batch=method == "execute_query_batch")
+            if method == "list_server_sessions":
+                return list_server_sessions(entry, operation)
+            if method == "cancel_server_session":
+                return cancel_server_session(entry, target_pid, operation)
+            if method == "terminate_server_session":
+                return terminate_server_session(entry, target_pid, operation)
+            if method == "list_server_session_waits":
+                from .rpc import safe_error
+                return list_server_session_waits(entry, operation, safe_error)
             result = metadata(entry, method, params, operation)
             if catalog_key is not None and generation is not None:
                 operation.check()

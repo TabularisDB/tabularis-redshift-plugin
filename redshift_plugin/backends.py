@@ -176,6 +176,29 @@ class Direct:
             self.connection.close()
 
 
+class StatementError(PluginError):
+    """Sanitized SQL execution failure carrying an optional error category."""
+
+    def __init__(self, message, *, category=None):
+        super().__init__(message)
+        self.category = category
+
+
+def classify_statement_error_text(text):
+    lower = (text or "").lower()
+    if (
+        "insufficient privileges" in lower
+        or "permission denied" in lower
+        or "must be superuser" in lower
+        or "not authorized" in lower
+        or "access denied" in lower
+    ):
+        return "insufficient_privileges"
+    if "does not exist" in lower or "not supported" in lower:
+        return "unsupported"
+    return None
+
+
 class DataAPI:
     def __init__(self, config, client=None):
         self.config = config
@@ -239,12 +262,17 @@ class DataAPI:
             self._execute("SET search_path TO " + identifier(schema), operation)
         return self._execute(queries, operation, parameters=parameters)
 
-    def _execute(self, sql, operation, *, parameters=None):
+    def execute_stateless(self, sql, operation):
+        return self._execute(sql, operation, keepalive=False)
+
+    def _execute(self, sql, operation, *, parameters=None, keepalive=True):
         operation.check()
         # A session already binds the database, target and DB authentication.
         destination = {"SessionId": self.session_id} if self.session_id else self.target()
         batch = isinstance(sql, list)
-        args = dict(destination, ClientToken=str(uuid.uuid4()), SessionKeepAliveSeconds=60)
+        args = dict(destination, ClientToken=str(uuid.uuid4()))
+        if keepalive:
+            args["SessionKeepAliveSeconds"] = 60
         if parameters:
             args["Parameters"] = parameters
         if batch:
@@ -289,7 +317,18 @@ class DataAPI:
                     if batch:
                         return [(None, f"Data API batch {state.lower()}; statement ID {statement_id}. "
                                        "The batch did not complete successfully.", None) for _ in sql]
-                    raise PluginError(f"Data API SQL {state.lower()}; statement ID {statement_id}. Inspect Redshift query history for details.")
+                    category = classify_statement_error_text(status.get("Error"))
+                    if category == "insufficient_privileges":
+                        message = (
+                            "The database identity lacks permission for this operation "
+                            f"(Data API statement ID {statement_id})."
+                        )
+                    else:
+                        message = (
+                            f"Data API SQL {state.lower()}; statement ID {statement_id}. "
+                            "Inspect Redshift query history for details."
+                        )
+                    raise StatementError(message, category=category)
                 if state == "FINISHED":
                     finished = True
                     self.last_statement = time.monotonic()

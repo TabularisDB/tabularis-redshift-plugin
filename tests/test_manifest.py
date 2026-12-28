@@ -17,3 +17,5 @@ def test_registry_manifest():
     assert manifest['min_runtime_version']=='0.36.0'
     for flag in ['readonly','read_only_queries','manage_tables','query_timeout','explain','table_copy']:
         assert manifest['capabilities'][flag] is False
+    for flag in ['server_sessions', 'server_session_cancel', 'server_session_blocking_chains']:
+        assert manifest['capabilities'][flag] is True

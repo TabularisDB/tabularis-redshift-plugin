@@ -57,10 +57,14 @@ def safe_error(error):
     }
     response = getattr(error, 'response', {})
     code = response.get('Error', {}).get('Code') if isinstance(response, dict) else None
+    detail_message = None
     if not code and error.args and isinstance(error.args[0], dict):
         code = error.args[0].get('C')
+        detail_message = error.args[0].get('M')
     if code in codes:
         return {'code': -32000, 'message': codes[code]}
+    if code == 'XX000' and isinstance(detail_message, str) and 'insufficient privileges' in detail_message.lower():
+        return {'code': -32000, 'message': codes['42501']}
     if message := direct_error(error):
         return {"code": -32000, "message": message}
     if name in ("SSOTokenLoadError", "UnauthorizedSSOTokenError", "TokenRetrievalError"):
