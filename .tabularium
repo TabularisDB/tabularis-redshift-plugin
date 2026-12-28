@@ -1,6 +1,6 @@
 {
   "name": "Amazon Redshift",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Amazon Redshift Direct SQL and AWS Data API connections",
   "kind": "driver",
   "engine": "amazon-redshift",
