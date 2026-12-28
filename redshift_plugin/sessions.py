@@ -8,7 +8,7 @@ MAX_INT32 = 2_147_483_647
 LIST_SESSIONS_SQL = (
     "SELECT "
     "s.session_id, "
-    "COALESCE(NULLIF(TRIM(u.user_name), ''), TRIM(CAST(s.user_id AS VARCHAR(64))), ''), "
+    "COALESCE(NULLIF(TRIM(u.usename), ''), TRIM(CAST(s.user_id AS VARCHAR(64))), ''), "
     "TRIM(COALESCE(s.database_name, '')), "
     "TRIM(COALESCE(q.query_type, '')), "
     "TRIM(COALESCE(q.status, '')), "
@@ -17,8 +17,8 @@ LIST_SESSIONS_SQL = (
     "THEN q.elapsed_time / 1000 ELSE NULL END, "
     "CASE WHEN s.session_id = PG_BACKEND_PID() THEN 1 ELSE 0 END "
     "FROM sys_session_history s "
-    "LEFT JOIN svv_user_info u "
-    "ON TRIM(CAST(s.user_id AS VARCHAR(64))) = CAST(u.user_id AS VARCHAR(64)) "
+    "LEFT JOIN pg_user u "
+    "ON TRIM(CAST(s.user_id AS VARCHAR(64))) = CAST(u.usesysid AS VARCHAR(64)) "
     "LEFT JOIN sys_query_history q "
     "ON q.session_id = s.session_id "
     "AND q.status IN ('running', 'planning', 'queued', 'returning') "
@@ -96,6 +96,25 @@ def _error_code(error):
     if not code and error.args and isinstance(error.args[0], dict):
         code = error.args[0].get("C")
     return code
+
+
+def _error_detail(error) -> str:
+    if error.args and isinstance(error.args[0], dict):
+        message = error.args[0].get("M")
+        if isinstance(message, str):
+            return message
+    return str(error)
+
+
+def _error_category(error):
+    if isinstance(error, StatementError):
+        return error.category
+    code = _error_code(error)
+    if code in ("42501", "AccessDeniedException"):
+        return "insufficient_privileges"
+    if code in ("42P01", "0A000"):
+        return "unsupported"
+    return classify_statement_error_text(_error_detail(error))
 
 
 def parse_session_rows(rows) -> list[dict]:
@@ -183,15 +202,7 @@ def parse_wait_rows(rows) -> list[dict]:
 
 
 def classify_waits_error(error, safe_message: str) -> dict:
-    category = error.category if isinstance(error, StatementError) else None
-    if category is None and not isinstance(error, StatementError):
-        code = _error_code(error)
-        if code in ("42501", "AccessDeniedException"):
-            category = "insufficient_privileges"
-        elif code in ("42P01", "0A000"):
-            category = "unsupported"
-        else:
-            category = classify_statement_error_text(str(error))
+    category = _error_category(error)
 
     if category == "insufficient_privileges":
         return {
@@ -220,6 +231,27 @@ def _execute_session_query(entry, sql: str, operation):
     return execute(sql, operation)
 
 
+def _execute_session_action(entry, sql: str, pid: int, operation) -> None:
+    try:
+        result = _execute_session_query(entry, sql, operation)
+    except PluginError:
+        raise
+    except Exception as error:
+        if _error_category(error) == "insufficient_privileges":
+            raise PluginError(
+                "The database identity lacks permission for this operation."
+            ) from None
+        raise
+    if result.rows and result.rows[0]:
+        outcome = result.rows[0][0]
+        if (
+            outcome is False
+            or _as_int(outcome) == 0
+            or (isinstance(outcome, str) and outcome.strip().lower() in ("0", "false", "f"))
+        ):
+            raise PluginError(f"Redshift session {pid} no longer exists.")
+
+
 def list_server_sessions(entry, operation) -> list[dict]:
     result = _execute_session_query(entry, LIST_SESSIONS_SQL, operation)
     if result.truncated:
@@ -230,12 +262,12 @@ def list_server_sessions(entry, operation) -> list[dict]:
 
 
 def cancel_server_session(entry, pid: int, operation) -> None:
-    _execute_session_query(entry, f"SELECT PG_CANCEL_BACKEND({pid})", operation)
+    _execute_session_action(entry, f"SELECT PG_CANCEL_BACKEND({pid})", pid, operation)
     return None
 
 
 def terminate_server_session(entry, pid: int, operation) -> None:
-    _execute_session_query(entry, f"SELECT PG_TERMINATE_BACKEND({pid})", operation)
+    _execute_session_action(entry, f"SELECT PG_TERMINATE_BACKEND({pid})", pid, operation)
     return None
 
 

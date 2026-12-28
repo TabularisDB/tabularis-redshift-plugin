@@ -249,9 +249,12 @@ opt-in test recipes and permission context, see [live testing](docs/LIVE-TESTING
   and `sys_query_history`, cancel running queries with `PG_CANCEL_BACKEND`,
   terminate sessions with `PG_TERMINATE_BACKEND`, and view lock-wait chains via
   `pg_locks`. Regular users see only their own rows in Redshift system views;
-  viewing other users' sessions requires `sys:monitor` or superuser, cancelling
-  other users' queries requires `sys:operator` or superuser, and terminating
-  another user's session requires a superuser.
+  `sys:monitor` grants visibility of all sessions, and `sys:operator` grants
+  visibility of all sessions and allows cancelling or terminating other users'
+  sessions (including superuser sessions). Cancelling an idle session causes its
+  next statement to fail with SQLSTATE `57014`; subsequent statements succeed.
+  On Redshift Serverless, opening or refreshing the Sessions view runs queries
+  that can be billed.
 
 See the [verification matrix](docs/TEST-MATRIX.md) for the tested combinations
 and remaining checks.

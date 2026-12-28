@@ -187,7 +187,8 @@ class StatementError(PluginError):
 def classify_statement_error_text(text):
     lower = (text or "").lower()
     if (
-        "permission denied" in lower
+        "insufficient privileges" in lower
+        or "permission denied" in lower
         or "must be superuser" in lower
         or "not authorized" in lower
         or "access denied" in lower
@@ -317,10 +318,17 @@ class DataAPI:
                         return [(None, f"Data API batch {state.lower()}; statement ID {statement_id}. "
                                        "The batch did not complete successfully.", None) for _ in sql]
                     category = classify_statement_error_text(status.get("Error"))
-                    raise StatementError(
-                        f"Data API SQL {state.lower()}; statement ID {statement_id}. Inspect Redshift query history for details.",
-                        category=category,
-                    )
+                    if category == "insufficient_privileges":
+                        message = (
+                            "The database identity lacks permission for this operation "
+                            f"(Data API statement ID {statement_id})."
+                        )
+                    else:
+                        message = (
+                            f"Data API SQL {state.lower()}; statement ID {statement_id}. "
+                            "Inspect Redshift query history for details."
+                        )
+                    raise StatementError(message, category=category)
                 if state == "FINISHED":
                     finished = True
                     self.last_statement = time.monotonic()

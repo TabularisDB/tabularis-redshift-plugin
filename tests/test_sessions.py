@@ -4,6 +4,7 @@ from redshift_plugin.backends import DataAPI, StatementError
 from redshift_plugin.config import Config, PluginError
 from redshift_plugin.operations import Operation
 from redshift_plugin.results import Result
+from redshift_plugin.rpc import safe_error
 from redshift_plugin.service import Service
 from redshift_plugin.sessions import (
     LIST_SESSIONS_SQL,
@@ -130,11 +131,10 @@ def test_parse_session_rows_handles_idle_active_states_and_keeps_one_query_per_p
 def test_sql_queries_cover_active_states_lock_modes_and_observer_exclusion():
     for state in ("running", "planning", "queued", "returning"):
         assert f"'{state}'" in LIST_SESSIONS_SQL
-    assert "svv_user_info" in LIST_SESSIONS_SQL
-    assert "u.user_name" in LIST_SESSIONS_SQL
-    assert "u.user_id" in LIST_SESSIONS_SQL
-    assert "usename" not in LIST_SESSIONS_SQL
-    assert "usesysid" not in LIST_SESSIONS_SQL
+    assert "pg_user" in LIST_SESSIONS_SQL
+    assert "u.usename" in LIST_SESSIONS_SQL
+    assert "u.usesysid" in LIST_SESSIONS_SQL
+    assert "svv_user_info" not in LIST_SESSIONS_SQL
     assert "q.elapsed_time / 1000" in LIST_SESSIONS_SQL
     assert "sys_session_history" in LIST_SESSIONS_SQL
     assert "sys_query_history" in LIST_SESSIONS_SQL
@@ -162,6 +162,17 @@ def test_parse_wait_rows_deduplicates_and_filters_self_waits():
 def test_classify_waits_error():
     priv = Exception({"C": "42501", "M": "permission denied for relation pg_locks"})
     assert classify_waits_error(priv, "Permission denied")["status"] == "insufficient_privileges"
+
+    xx000_priv = Exception({"C": "XX000", "M": "Insufficient privileges"})
+    assert classify_waits_error(xx000_priv, safe_error(xx000_priv)["message"]) == {
+        "status": "insufficient_privileges",
+        "waits": [],
+        "message": "The database identity lacks permission for this operation.",
+    }
+    assert safe_error(xx000_priv) == {
+        "code": -32000,
+        "message": "The database identity lacks permission for this operation.",
+    }
 
     unsup = Exception({"C": "42P01", "M": "relation pg_locks does not exist"})
     assert classify_waits_error(unsup, "Not supported") == {
@@ -197,7 +208,7 @@ def test_service_server_sessions_uses_catalog_path_and_cleans_up(direct_params):
             )
         if sql == LIST_WAITS_SQL:
             return Result(columns=["w", "b"], rows=[[200, 101]])
-        return Result(columns=["ok"], rows=[[True]])
+        return Result(columns=["ok"], rows=[[1]])
 
     def factory(_config):
         client = FakeSessionClient(handler)
@@ -238,6 +249,36 @@ def test_service_server_sessions_uses_catalog_path_and_cleans_up(direct_params):
     assert clients[-1].catalog_calls == ["SELECT PG_TERMINATE_BACKEND(200)"]
     assert clients[-1].closed is True
     assert service.sessions == {}
+
+
+@pytest.mark.parametrize("method", ["cancel_server_session", "terminate_server_session"])
+def test_cancel_and_terminate_raise_when_pid_not_found(direct_params, method):
+    service = Service(lambda _cfg: FakeSessionClient(lambda _sql: Result(columns=["ok"], rows=[[0]])))
+    with pytest.raises(PluginError, match="no longer exists"):
+        service.handle(method, {"params": direct_params, "session_id": "999999"}, Operation(10))
+
+
+@pytest.mark.parametrize("method", ["cancel_server_session", "terminate_server_session"])
+def test_direct_xx000_insufficient_privileges_raises_clear_permission_error(direct_params, method):
+    def handler(_sql):
+        raise RuntimeError({"S": "ERROR", "C": "XX000", "M": "Insufficient privileges"})
+
+    service = Service(lambda _cfg: FakeSessionClient(handler))
+    with pytest.raises(PluginError, match="lacks permission"):
+        service.handle(method, {"params": direct_params, "session_id": "200"}, Operation(10))
+
+
+def test_direct_xx000_insufficient_privileges_on_waits(direct_params):
+    def handler(_sql):
+        raise RuntimeError({"S": "ERROR", "C": "XX000", "M": "Insufficient privileges"})
+
+    service = Service(lambda _cfg: FakeSessionClient(handler))
+    waits = service.handle("list_server_session_waits", {"params": direct_params}, Operation(10))
+    assert waits == {
+        "status": "insufficient_privileges",
+        "waits": [],
+        "message": "The database identity lacks permission for this operation.",
+    }
 
 
 def test_truncation_raises_for_sessions_and_returns_unavailable_for_waits(direct_params):
@@ -296,17 +337,47 @@ def test_data_api_sessions_omits_keepalive_and_classifies_waits_errors(api_param
     assert sessions[0]["user"] == "analyst"
     assert "SessionKeepAliveSeconds" not in boto_ok.execute_calls[0]
 
-    # 2. Data API permission denied on pg_locks -> insufficient_privileges without leaking raw text
+    # 2. Data API Insufficient privileges (XX000) on waits and cancel/terminate -> clear permission error without leaking raw text
     boto_priv = StubDataApiBoto([
-        {"Status": "FAILED", "Error": "ERROR: permission denied for relation pg_locks (secret-sql)"},
+        {"Status": "FAILED", "Error": "ERROR: Insufficient privileges (secret-sql)"},
     ])
     service_priv = Service(lambda cfg: DataAPI(cfg, client=boto_priv))
     waits_priv = service_priv.handle("list_server_session_waits", {"params": api_params}, Operation(10))
     assert waits_priv["status"] == "insufficient_privileges"
+    assert "lacks permission" in waits_priv["message"]
     assert "secret-sql" not in waits_priv["message"]
     assert "SessionKeepAliveSeconds" not in boto_priv.execute_calls[0]
 
-    # 3. Data API missing relation on pg_locks -> unsupported
+    for method in ("cancel_server_session", "terminate_server_session"):
+        boto_action_priv = StubDataApiBoto([
+            {"Status": "FAILED", "Error": "ERROR: Insufficient privileges (secret-sql)"},
+        ])
+        service_action_priv = Service(lambda cfg: DataAPI(cfg, client=boto_action_priv))
+        with pytest.raises(PluginError, match="lacks permission") as exc_info:
+            service_action_priv.handle(
+                method,
+                {"params": api_params, "session_id": "200"},
+                Operation(10),
+            )
+        assert "secret-sql" not in str(exc_info.value)
+
+    # 3. Data API missing PID (returns 0) raises session-not-found error
+    boto_missing = StubDataApiBoto([
+        {"Status": "FINISHED", "HasResultSet": True},
+        {
+            "ColumnMetadata": [{"name": "pg_terminate_backend", "typeName": "int4"}],
+            "Records": [[{"longValue": 0}]],
+        },
+    ])
+    service_missing = Service(lambda cfg: DataAPI(cfg, client=boto_missing))
+    with pytest.raises(PluginError, match="no longer exists"):
+        service_missing.handle(
+            "terminate_server_session",
+            {"params": api_params, "session_id": "999999"},
+            Operation(10),
+        )
+
+    # 4. Data API missing relation on pg_locks -> unsupported
     boto_unsup = StubDataApiBoto([
         {"Status": "FAILED", "Error": "ERROR: relation \"pg_locks\" does not exist"},
     ])
