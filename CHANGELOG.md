@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.3
+
+- Add **Server sessions** in Direct SQL and Data API mode: list active and idle
+  sessions, cancel a running query, terminate a session and see which session
+  blocks another. Blocking chains need Tabularis 0.38.0 or later. Thanks to
+  @aaravmaloo.
+- Report a clear message when the database user lacks permission for an
+  operation, or when the selected session no longer exists.
+- Document the roles needed to see and stop other users' sessions, and that the
+  Sessions view can be billed on Redshift Serverless.
+
 ## 0.1.2
 
 - Package locked dependencies for standard CPython 3.11 through 3.15 in each

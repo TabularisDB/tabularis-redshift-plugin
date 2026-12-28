@@ -78,19 +78,19 @@ the archive you downloaded.
 On macOS, use `shasum`.
 
 ```sh
-shasum -a 256 -c amazon-redshift-0.1.2-darwin-arm64.zip.sha256
+shasum -a 256 -c amazon-redshift-0.1.3-darwin-arm64.zip.sha256
 ```
 
 On Linux, use `sha256sum`.
 
 ```sh
-sha256sum -c amazon-redshift-0.1.2-linux-x64.zip.sha256
+sha256sum -c amazon-redshift-0.1.3-linux-x64.zip.sha256
 ```
 
 In Windows PowerShell, compare the computed hash with the checksum file.
 
 ```powershell
-$archive = 'amazon-redshift-0.1.2-win-x64.zip'
+$archive = 'amazon-redshift-0.1.3-win-x64.zip'
 $expected = (Get-Content "${archive}.sha256" -Raw).Trim().Split()[0]
 (Get-FileHash $archive -Algorithm SHA256).Hash -eq $expected
 ```
@@ -270,7 +270,7 @@ uv sync --locked --python 3.13
 uv run --locked pytest -q
 (cd ui && npm test && npm run typecheck)
 uv run --locked --python 3.13 python scripts/build.py
-uv run --locked python scripts/smoke_package.py dist/amazon-redshift-0.1.2-darwin-arm64.zip --manifest dist/default.tabularium
+uv run --locked python scripts/smoke_package.py dist/amazon-redshift-0.1.3-darwin-arm64.zip --manifest dist/default.tabularium
 ```
 
 Match the smoke-test filename to the archive built for your platform. The

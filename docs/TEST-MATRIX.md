@@ -12,15 +12,15 @@ desktop host; **unsupported** is outside the implemented capability set.
 
 | Transport / target | DB identity | AWS identity | Offline evidence | Live evidence |
 |---|---|---|---|---|
-| Direct / provisioned | Username/password | None | Validation, fail-closed probe, driver options | Pending |
-| Direct / Serverless | Username/password | None | Shared configuration/driver path | Pending |
+| Direct / provisioned | Username/password | None | Validation, fail-closed probe, driver options | Passed on 2026-12-28 on a temporary warehouse: login, session listing, cancellation, termination and lock waits. Invalid or expired credentials pending |
+| Direct / Serverless | Username/password | None | Shared configuration/driver path | Passed on 2026-12-28 on a temporary warehouse: login, session listing, cancellation, termination and lock waits. Invalid or expired credentials pending |
 | Direct / provisioned | Temporary DB username | Explicit named profile | IAM options, cache disabled, isolated credentials | Pending |
 | Direct / Serverless | IAM-derived | Explicit named profile | Configuration requirements and shared IAM path | Pending |
 | Data API / provisioned | IAM-derived | Explicit named profile | Target/auth construction | Live STS and SELECT 1 passed on the QA warehouse |
 | Data API / provisioned | Temporary DB username | Explicit named profile | DbUser request construction | User confirmed QA desktop access and pagination with the saved DbUser configuration; JSON and CSV samples verified |
 | Data API / provisioned | Secrets Manager | Explicit named profile | SecretArn request construction | Pending |
 | Data API / Serverless | IAM-derived | Explicit named profile | Botocore request/response model, pagination | Pending |
-| Data API / Serverless | Secrets Manager | Explicit named profile | Shared SecretArn path | Pending |
+| Data API / Serverless | Secrets Manager | Explicit named profile | Shared SecretArn path | Passed on 2026-12-28 on a temporary warehouse: login, session listing, cancellation, termination and lock waits. Invalid or expired credentials pending |
 | Both / compatible target | IAM | Temporary key/secret/session token | Required fields, keychain callback separation | Pending expiration/replacement |
 | Both / compatible target | IAM | SSO profile | SDK provider delegation and redacted login errors | Pending login/refresh/expiry |
 | Both / compatible target | IAM | AssumeRole profile | SDK provider delegation | Pending cross-account/refresh |
@@ -55,6 +55,7 @@ MFA profiles are rejected before they can read protocol stdin.
 | Query | Data API native binds and atomic batch, per-statement result pages | SDK Stubber and mock checks passed for submission, errors and paging without execution replay. Editor parameter dialog and Run All still need acceptance |
 | Sessions | Direct BEGIN/ROLLBACK and transaction-state reporting | Offline tests passed; live transaction checks pending authorized test schema |
 | Sessions | Data API reuse, server expiry and explicit editor transactions | Live QA previously verified SQL in a selected schema and expired-session rejection. Offline tests cover BEGIN/COMMIT, rollback on release and uncertain COMMIT recovery. Desktop transaction checks pending |
+| Server sessions | List, cancel, terminate and lock waits; missing PID and insufficient privileges | Offline tests passed. On 2026-12-28 all checks passed through the plugin RPC on a provisioned cluster and Serverless, in Direct and Data API mode, as superuser, normal user, `sys:monitor` and `sys:operator`. Desktop Sessions view pending |
 | Paging | Multiple pages without replaying SQL | Three result pages passed on both live QA paths; user confirmed paging in the Data API desktop grid; Data API NextToken covered by Botocore Stubber |
 | Paging | Back to page 1 versus intentional Run | Live Direct RPC passed 1 → 2 → 3 → 1 with the same execution ID; QA desktop grid confirmed by the user; use a new tab for an intentional rerun on Tabularis 0.36.0 |
 | Types | Decimal, unsafe JS integer, NULL/empty/"NULL", Unicode, TIMESTAMPTZ, VARBYTE, nested SUPER, GEOMETRY | Live Direct passed; live Data API verified numeric precision, NULL and empty values, and all four extended types |
